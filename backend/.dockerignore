@@ -2,7 +2,6 @@
 !app/
 !migrations/
 !requirements.txt
-!constraints.txt
 !alembic.ini
 **/__pycache__
 **/*.pyc

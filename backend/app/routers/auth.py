@@ -1,7 +1,10 @@
+from secrets import token_hex
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindow, get_limiter
 from app.core.security import (
@@ -14,6 +17,7 @@ from app.core.security import (
 from app.models import RefreshSession, User, now
 from app.schemas import (
     Credentials,
+    DemoOTP,
     OTPRequest,
     OTPVerify,
     PinChange,
@@ -28,6 +32,32 @@ from app.services import challenges, sessions
 from app.services.otp_delivery import OTPDeliveryService, get_otp_delivery
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+@router.post("/demo-otp", status_code=201)
+def demo_otp(
+    body: DemoOTP,
+    request: Request,
+    db: Session = Depends(get_db),
+    limits: SlidingWindow = Depends(get_limiter),
+):
+    if settings.otp_provider != "demo":
+        raise HTTPException(404, "Demo sign-in is unavailable")
+    limits.check(request, "demo-otp", 12)
+    if body.code != "123456":
+        raise HTTPException(400, "Invalid demo code")
+    user = User(
+        username="demo_" + token_hex(12),
+        auth_kind="demo",
+        password_hash="!",
+        display_name=body.display_name,
+        avatar_initials="".join(part[0] for part in body.display_name.split())[
+            :2
+        ].upper()[:4],
+    )
+    db.add(user)
+    db.flush()
+    return sessions.issue(db, user, request)
 
 
 @router.post("/request-otp")

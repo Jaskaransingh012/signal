@@ -1,8 +1,11 @@
+from email.utils import format_datetime
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindow, get_limiter
 from app.core.security import get_current_user
@@ -11,13 +14,14 @@ from app.models import (
     ConversationMember,
     Message,
     MessageAttachment,
+    MessageAttachmentContent,
     MessageReceipt,
     User,
     now,
 )
 from app.schemas import ReactionUpdate
 from app.services.chat import member_or_403, message_dict
-from app.services.media_service import save
+from app.services.media_service import DatabaseAttachmentResponse, save
 from app.services.media_service import target as media_target
 from app.services.media_service import waveform as media_waveform
 from app.services.message_state import (
@@ -177,18 +181,23 @@ async def upload_media(
         stamp_message(message, chat.disappearing_timer_seconds)
         db.add(message)
         db.flush()
-        db.add(
-            MessageAttachment(
-                message_id=message.id,
-                storage_key=key,
-                original_filename=name,
-                mime_type=mime,
-                attachment_type=attachment_type,
-                size_bytes=size,
-                duration_ms=duration_ms,
-                waveform_json=normalized_waveform,
-            )
+        attachment = MessageAttachment(
+            message_id=message.id,
+            storage_key=key,
+            original_filename=name,
+            mime_type=mime,
+            attachment_type=attachment_type,
+            size_bytes=size,
+            duration_ms=duration_ms,
+            waveform_json=normalized_waveform,
         )
+        db.add(attachment)
+        if settings.media_storage == "database":
+            path = media_target(key)
+            data = path.read_bytes()
+            path.unlink()
+            db.flush()
+            db.add(MessageAttachmentContent(attachment_id=attachment.id, data=data))
         peers = list(
             db.scalars(
                 select(ConversationMember.user_id).where(
@@ -230,23 +239,32 @@ def get_attachment(
     if not message or expired(message):
         raise HTTPException(404, "Attachment not found")
     member_or_403(db, message.conversation_id, user.id)
-    path = media_target(attachment.storage_key)
-    if not path.is_file():
-        raise HTTPException(404, "Attachment unavailable")
     filename = attachment.original_filename.replace('"', "").replace("\\", "")
     disposition = (
         "attachment" if download or attachment.attachment_type == "file" else "inline"
     )
-    return FileResponse(
-        path,
-        media_type=attachment.mime_type,
-        filename=filename,
-        content_disposition_type=disposition,
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'",
-            "Cache-Control": "private, no-store"
-            if message.expires_at
-            else "private, max-age=3600",
-        },
-    )
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+        "Cache-Control": "private, no-store"
+        if message.expires_at
+        else "private, max-age=3600",
+    }
+    response_options = {
+        "media_type": attachment.mime_type,
+        "filename": filename,
+        "content_disposition_type": disposition,
+        "headers": headers,
+    }
+    if settings.media_storage == "database":
+        stored = db.get(MessageAttachmentContent, attachment.id)
+        if stored is not None:
+            headers["ETag"] = f'"{attachment.id}"'
+            headers["Last-Modified"] = format_datetime(
+                attachment.created_at, usegmt=True
+            )
+            return DatabaseAttachmentResponse(stored.data, **response_options)
+    path = media_target(attachment.storage_key)
+    if not path.is_file():
+        raise HTTPException(404, "Attachment unavailable")
+    return FileResponse(path, **response_options)

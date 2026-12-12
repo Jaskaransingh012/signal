@@ -4,6 +4,7 @@ export default function nextConfig(phase) {
   const production = phase !== "phase-development-server";
   validateApiOrigin(process.env.NEXT_PUBLIC_API_URL, production);
   return {
+    experimental: { useTypeScriptCli: false },
     distDir: process.env.CHAT_E2E_DIR ? ".next-e2e" : ".next",
     devIndicators: false,
     poweredByHeader: false,

@@ -15,25 +15,6 @@ class OTPDeliveryService(Protocol):
     def send(self, identifier: str, code: str) -> None: ...
 
 
-class TwilioSMSOTPProvider:
-    def accepts(self, identifier: str) -> bool:
-        return identifier.startswith("+")
-
-    def send(self, identifier: str, code: str) -> None:
-        config = settings.otp_credentials
-        sid = config["TWILIO_ACCOUNT_SID"]
-        httpx.post(
-            f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
-            auth=(sid, config["TWILIO_AUTH_TOKEN"]),
-            data={
-                "From": config["TWILIO_FROM_NUMBER"],
-                "To": identifier,
-                "Body": message(code),
-            },
-            timeout=5,
-        ).raise_for_status()
-
-
 class ResendEmailOTPProvider:
     def accepts(self, identifier: str) -> bool:
         return "@" in identifier
@@ -80,7 +61,7 @@ class SMTPOTPProvider(ResendEmailOTPProvider):
 
 class ConsoleOTPProvider:
     def accepts(self, identifier: str) -> bool:
-        return settings.app_env != "production"
+        return settings.otp_provider == "console" and settings.app_env != "production"
 
     def send(self, identifier: str, code: str) -> None:
         # This adapter reports an event only. Tests use an injected inbox.
@@ -95,7 +76,7 @@ def message(code: str) -> str:
 
 def get_otp_delivery() -> OTPDeliveryService:
     return {
-        "twilio": TwilioSMSOTPProvider,
+        "demo": ConsoleOTPProvider,
         "resend": ResendEmailOTPProvider,
         "smtp": SMTPOTPProvider,
         "console": ConsoleOTPProvider,

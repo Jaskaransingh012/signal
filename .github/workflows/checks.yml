@@ -28,9 +28,8 @@ jobs:
           APP_ENV: production
           ALLOWED_ORIGINS: https://chat.example.com
           UPLOAD_DIR: /tmp/signal-ci-storage
-          OTP_PROVIDER: twilio
-          TWILIO_ACCOUNT_SID: AC00000000000000000000000000000000
-          TWILIO_FROM_NUMBER: "+14155550123"
+          OTP_PROVIDER: resend
+          EMAIL_FROM: Signal <signal@example.com>
         run: |
           python -m venv .venv
           source .venv/bin/activate
@@ -39,7 +38,7 @@ jobs:
           ruff check app migrations tests
           ruff format --check app migrations tests
           export SECRET_KEY="$(openssl rand -hex 32)"
-          export TWILIO_AUTH_TOKEN="$(openssl rand -hex 16)"
+          export RESEND_API_KEY="re_$(openssl rand -hex 16)"
           mkdir -p "$UPLOAD_DIR"
           alembic upgrade head
           alembic check

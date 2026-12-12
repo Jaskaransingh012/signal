@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from email.utils import parseaddr
 from ipaddress import ip_network
 from pathlib import Path
+from tempfile import gettempdir
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -34,6 +35,7 @@ class Settings:
     allowed_origins: tuple[str, ...]
     database_url: str
     upload_dir: Path
+    media_storage: str
     otp_provider: str
     otp_credentials: dict[str, str]
     turn_urls: tuple[str, ...]
@@ -65,6 +67,11 @@ class Settings:
         origins = csv("ALLOWED_ORIGINS", "" if production else "http://127.0.0.1:3000")
         if not origins:
             raise RuntimeError("ALLOWED_ORIGINS requires explicit frontend origins")
+        deployment_host = os.getenv("VERCEL_URL", "")
+        if os.getenv("VERCEL") == "1" and re.fullmatch(
+            r"[a-z0-9-]+\.vercel\.app", deployment_host
+        ):
+            origins = (*origins, f"https://{deployment_host}")
         for origin in origins:
             try:
                 url = urlsplit(origin)
@@ -106,35 +113,33 @@ class Settings:
             raise RuntimeError(
                 "DATABASE_URL must use persistent SQLite or PostgreSQL with psycopg"
             )
+        media_storage = os.getenv("MEDIA_STORAGE", "filesystem")
+        if media_storage not in {"filesystem", "database"}:
+            raise RuntimeError("MEDIA_STORAGE must be filesystem or database")
         upload = (
             required("UPLOAD_DIR")
-            if production
-            else os.getenv("UPLOAD_DIR", str(BACKEND / "uploads"))
+            if production and media_storage == "filesystem"
+            else os.getenv(
+                "UPLOAD_DIR",
+                str(Path(gettempdir()) / "signal-media")
+                if media_storage == "database"
+                else str(BACKEND / "uploads"),
+            )
         )
         if production and not Path(upload).is_absolute():
             raise RuntimeError("UPLOAD_DIR must be absolute in production")
         provider = os.getenv("OTP_PROVIDER", "" if production else "console")
         fields = {
             "console": (),
-            "twilio": ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER"),
+            "demo": (),
             "resend": ("RESEND_API_KEY", "EMAIL_FROM"),
             "smtp": ("SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM"),
         }
         if provider not in fields or (production and provider == "console"):
             raise RuntimeError(
-                "OTP_PROVIDER must be twilio, resend or smtp in production"
+                "OTP_PROVIDER must be demo, resend or smtp in production"
             )
         credentials = {name: required(name) for name in fields[provider]}
-        if provider == "twilio" and (
-            not re.fullmatch(r"AC[0-9a-fA-F]{32}", credentials["TWILIO_ACCOUNT_SID"])
-            or not re.fullmatch(r"[0-9a-fA-F]{32}", credentials["TWILIO_AUTH_TOKEN"])
-            or not re.fullmatch(
-                r"\+[1-9][0-9]{7,14}", credentials["TWILIO_FROM_NUMBER"]
-            )
-        ):
-            raise RuntimeError(
-                "Configure TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and an E.164 TWILIO_FROM_NUMBER"
-            )
         if provider in {"resend", "smtp"}:
             sender = credentials["EMAIL_FROM"]
             if (
@@ -191,6 +196,7 @@ class Settings:
             origins,
             database,
             Path(upload).resolve(),
+            media_storage,
             provider,
             credentials,
             urls,

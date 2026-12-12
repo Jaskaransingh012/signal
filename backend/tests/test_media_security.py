@@ -2,12 +2,14 @@ import io
 import json
 import struct
 import zlib
+from dataclasses import replace
 
 import pytest
 
-from app.core.config import UPLOAD_DIR
+from app.core.config import UPLOAD_DIR, settings
 from app.core.database import SessionLocal
-from app.models import Message, MessageAttachment
+from app.models import Message, MessageAttachment, MessageAttachmentContent
+from app.routers import messages as message_routes
 
 from .conftest import auth, ws_url
 from .test_websocket import receive_type
@@ -58,6 +60,42 @@ def chat(client, headers):
         for c in client.get("/api/conversations", headers=headers).json()
         if c["name"] == "Bob Rivera"
     )
+
+
+def test_database_voice_note_preserves_authorization_and_range(client, monkeypatch):
+    monkeypatch.setattr(
+        message_routes, "settings", replace(settings, media_storage="database")
+    )
+    alice = auth(client, "alice")
+    payload = b"\x1a\x45\xdf\xa3" + b"browser recording"
+    response = upload(
+        client,
+        alice,
+        chat(client, alice)["id"],
+        "memo.webm",
+        payload,
+        "voice",
+        mime="audio/webm;codecs=opus",
+        duration_ms="250",
+    )
+    assert response.status_code == 201, response.text
+    attachment = response.json()["attachments"][0]
+    with SessionLocal() as db:
+        metadata = db.get(MessageAttachment, attachment["id"])
+        assert not (UPLOAD_DIR / metadata.storage_key).exists()
+        assert db.get(MessageAttachmentContent, attachment["id"]).data == payload
+
+    assert client.get(attachment["url"]).status_code == 401
+    served = client.get(attachment["url"], headers=alice)
+    assert served.content == payload
+    assert served.headers["content-type"] == "audio/webm"
+    assert served.headers["content-disposition"].startswith("inline")
+    partial = client.get(
+        attachment["url"],
+        headers={**alice, "Range": "bytes=0-3", "If-Range": served.headers["etag"]},
+    )
+    assert partial.status_code == 206
+    assert partial.content == payload[:4]
 
 
 def test_png_broadcast_history_and_duplicate(client):

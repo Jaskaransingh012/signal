@@ -177,6 +177,8 @@ export const api = {
       signal: AbortSignal.timeout(120000),
     });
   },
+  demoOtp: (display_name: string, code: string) =>
+    publicRequest<Tokens>("demo-otp", { display_name, code }),
   otp: (identifier: string) =>
     publicRequest<{ expires_in_seconds: number; message: string }>(
       "request-otp",

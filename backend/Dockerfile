@@ -4,7 +4,7 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt constraints.txt ./
+COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt && pip check
 COPY app ./app
 COPY migrations ./migrations

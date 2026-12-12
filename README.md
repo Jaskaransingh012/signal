@@ -82,8 +82,7 @@ Use [render.yaml](render.yaml) for a single API instance with a persistent disk.
 | Render | `ALLOWED_ORIGINS` | Required. Comma-separated HTTPS frontend origins, with no wildcard, path, or trailing slash |
 | Render | `DATABASE_URL` | Required. `sqlite:////var/data/signal.db` or a managed PostgreSQL URI with verified TLS |
 | Render | `UPLOAD_DIR` | Required writable absolute path. The Blueprint uses `/var/data/uploads` |
-| Render | `OTP_PROVIDER` | Required. `twilio` for SMS, `resend` or `smtp` for email |
-| Render | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Required for Twilio. Use an SMS-enabled E.164 sender |
+| Render | `OTP_PROVIDER` | Required. Use `resend` or `smtp` for email verification, or `demo` for demo profiles |
 | Render | `RESEND_API_KEY`, `EMAIL_FROM` | Required for Resend. Verify the sender domain |
 | Render | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM` | Required for SMTP. Use authenticated TLS and a verified sender |
 | Render | `SMTP_PORT` | Defaults to `587` with STARTTLS. `465` uses implicit TLS |
@@ -95,7 +94,9 @@ Use [render.yaml](render.yaml) for a single API instance with a persistent disk.
 | Render | `PORT`, `PYTHON_VERSION` | Render supplies the port. The Blueprint pins Python 3.12 |
 | Vercel | `NEXT_PUBLIC_API_URL` | Required public HTTPS backend origin, with no path |
 
-Configure the provider using the [Twilio SMS API](https://www.twilio.com/docs/messaging/api/message-resource), the [Resend email API](https://resend.com/docs/api-reference/emails/send-email), or a provider that supports authenticated SMTP. Use a paid Render service for this disk-backed Blueprint. Verify OTP delivery to a real test recipient before enabling public signup.
+Configure the provider using the [Resend email API](https://resend.com/docs/api-reference/emails/send-email) or a provider that supports authenticated SMTP. Use a paid Render service for this disk-backed Blueprint. Verify OTP delivery to a real test recipient before enabling public signup.
+
+For a demo deployment, set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1`. The sign-in screen displays the demo code `123456`. Each successful submission creates a new profile with no verified phone number or email address.
 
 Generate independent values for `SECRET_KEY` and, if using ephemeral TURN, `TURN_SHARED_SECRET`:
 
