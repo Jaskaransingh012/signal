@@ -1,0 +1,214 @@
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.rate_limit import SlidingWindow, get_limiter
+from app.core.security import get_current_user
+from app.models import (
+    Conversation,
+    ConversationMember,
+    Message,
+    MessageAttachment,
+    MessageReceipt,
+    User,
+    now,
+)
+from app.services.chat import member_or_403, message_dict
+from app.services.media_service import save
+from app.services.media_service import target as media_target
+from app.services.media_service import waveform as media_waveform
+from app.services.receipts import advance, notify
+from app.services.ws_manager import manager
+
+router = APIRouter(prefix="/api/conversations", tags=["messages"])
+attachments_router = APIRouter(prefix="/api/attachments", tags=["attachments"])
+
+
+@router.get("/{chat_id}/messages")
+def messages(
+    chat_id: str,
+    before: str | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    member_or_403(db, chat_id, user.id)
+    query = select(Message).where(Message.conversation_id == chat_id)
+    if before:
+        cursor = db.get(Message, before)
+        if not cursor or cursor.conversation_id != chat_id:
+            raise HTTPException(400, "Invalid history cursor")
+        query = query.where(
+            (Message.created_at < cursor.created_at)
+            | ((Message.created_at == cursor.created_at) & (Message.id < cursor.id))
+        )
+    rows = db.scalars(
+        query.order_by(Message.created_at.desc(), Message.id.desc()).limit(200)
+    ).all()
+    rows.reverse()
+    message_ids = [m.id for m in rows]
+    receipt_rows = (
+        db.scalars(
+            select(MessageReceipt).where(MessageReceipt.message_id.in_(message_ids))
+        ).all()
+        if message_ids
+        else []
+    )
+    statuses: dict[str, list[str]] = {}
+    for receipt in receipt_rows:
+        statuses.setdefault(receipt.message_id, []).append(receipt.status)
+    attachment_rows = (
+        db.scalars(
+            select(MessageAttachment).where(
+                MessageAttachment.message_id.in_(message_ids)
+            )
+        ).all()
+        if message_ids
+        else []
+    )
+    attachments: dict[str, list[MessageAttachment]] = {}
+    for item in attachment_rows:
+        attachments.setdefault(item.message_id, []).append(item)
+    return [
+        message_dict(
+            db,
+            msg,
+            statuses.get(msg.id, []),
+            attachments.get(msg.id, []),
+        )
+        for msg in rows
+    ]
+
+
+@router.post("/{chat_id}/read")
+async def read(
+    chat_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    member_or_403(db, chat_id, user.id)
+    updates = advance(db, user.id, chat_id)
+    await notify(updates)
+    return {"updated": len(updates)}
+
+
+@router.post("/{chat_id}/messages/media", status_code=201)
+async def upload_media(
+    chat_id: str,
+    request: Request,
+    file: UploadFile = File(...),
+    attachment_type: str = Form(...),
+    content: str = Form(""),
+    duration_ms: int | None = Form(None),
+    waveform: str | None = Form(None),
+    client_temp_id: str | None = Form(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    limits: SlidingWindow = Depends(get_limiter),
+):
+    member_or_403(db, chat_id, user.id)
+    limits.check(request, "media", 20, user.id)
+    client_temp_id = (client_temp_id or "").strip() or None
+    if (
+        len(content) > 2000
+        or "\x00" in content
+        or (client_temp_id and (len(client_temp_id) > 100 or "\x00" in client_temp_id))
+    ):
+        raise HTTPException(400, "Invalid caption or message ID")
+    if attachment_type == "voice":
+        if duration_ms is None or not 0 < duration_ms <= 300000:
+            raise HTTPException(400, "Invalid voice duration")
+    elif duration_ms is not None:
+        raise HTTPException(400, "Duration only applies to voice notes")
+    normalized_waveform = media_waveform(waveform, attachment_type)
+    if client_temp_id:
+        existing = db.scalar(
+            select(Message).where(
+                Message.conversation_id == chat_id,
+                Message.sender_id == user.id,
+                Message.client_temp_id == client_temp_id,
+            )
+        )
+        if existing:
+            return message_dict(db, existing)
+    key, name, mime, size = await save(file, attachment_type)
+    try:
+        message = Message(
+            conversation_id=chat_id,
+            sender_id=user.id,
+            content=content.strip(),
+            message_type=attachment_type,
+            client_temp_id=client_temp_id,
+        )
+        db.add(message)
+        db.flush()
+        db.add(
+            MessageAttachment(
+                message_id=message.id,
+                storage_key=key,
+                original_filename=name,
+                mime_type=mime,
+                attachment_type=attachment_type,
+                size_bytes=size,
+                duration_ms=duration_ms,
+                waveform_json=normalized_waveform,
+            )
+        )
+        peers = list(
+            db.scalars(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == chat_id
+                )
+            )
+        )
+        for peer in peers:
+            if peer != user.id:
+                db.add(
+                    MessageReceipt(
+                        message_id=message.id,
+                        user_id=peer,
+                        status="delivered" if peer in manager.connections else "sent",
+                    )
+                )
+        db.get(Conversation, chat_id).updated_at = now()
+        db.commit()
+        result = message_dict(db, message)
+    except BaseException:
+        db.rollback()
+        media_target(key).unlink(missing_ok=True)
+        raise
+    await manager.broadcast(peers, {"type": "message:new", "message": result})
+    return result
+
+
+@attachments_router.get("/{attachment_id}")
+def get_attachment(
+    attachment_id: str,
+    download: int = 0,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    attachment = db.get(MessageAttachment, attachment_id)
+    if not attachment:
+        raise HTTPException(404, "Attachment not found")
+    message = db.get(Message, attachment.message_id)
+    if not message:
+        raise HTTPException(404, "Attachment not found")
+    member_or_403(db, message.conversation_id, user.id)
+    path = media_target(attachment.storage_key)
+    if not path.is_file():
+        raise HTTPException(404, "Attachment unavailable")
+    filename = attachment.original_filename.replace('"', "").replace("\\", "")
+    disposition = (
+        "attachment" if download or attachment.attachment_type == "file" else "inline"
+    )
+    return FileResponse(
+        path,
+        media_type=attachment.mime_type,
+        filename=filename,
+        content_disposition_type=disposition,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )

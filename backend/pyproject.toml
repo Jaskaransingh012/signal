@@ -1,0 +1,2 @@
+[tool.ruff.lint]
+ignore = ["B008"] # FastAPI dependency injection uses Depends in parameter defaults.

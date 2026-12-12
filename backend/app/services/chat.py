@@ -1,0 +1,129 @@
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.models import (
+    Conversation,
+    ConversationMember,
+    Message,
+    MessageAttachment,
+    MessageReceipt,
+    User,
+)
+
+
+def member_or_403(
+    db: Session, conversation_id: str, user_id: str
+) -> ConversationMember:
+    member = db.scalar(
+        select(ConversationMember).where(
+            ConversationMember.conversation_id == conversation_id,
+            ConversationMember.user_id == user_id,
+        )
+    )
+    if not member:
+        raise HTTPException(403, "Not a conversation member")
+    return member
+
+
+def user_dict(user: User) -> dict:
+    return {
+        key: getattr(user, key)
+        for key in (
+            "id",
+            "username",
+            "display_name",
+            "avatar_color",
+            "avatar_initials",
+            "bio",
+            "is_online",
+            "last_seen",
+        )
+    }
+
+
+def attachment_dict(item: MessageAttachment) -> dict:
+    import json
+
+    return {
+        "id": item.id,
+        "url": f"/api/attachments/{item.id}",
+        "original_filename": item.original_filename,
+        "mime_type": item.mime_type,
+        "attachment_type": item.attachment_type,
+        "size_bytes": item.size_bytes,
+        "duration_ms": item.duration_ms,
+        "waveform": json.loads(item.waveform_json) if item.waveform_json else None,
+    }
+
+
+def message_dict(
+    db: Session,
+    msg: Message,
+    statuses: list[str] | None = None,
+    attachments: list[MessageAttachment] | None = None,
+) -> dict:
+    if statuses is None:
+        receipts = db.scalars(
+            select(MessageReceipt).where(MessageReceipt.message_id == msg.id)
+        ).all()
+        statuses = [receipt.status for receipt in receipts]
+    if attachments is None:
+        attachments = list(
+            db.scalars(
+                select(MessageAttachment).where(MessageAttachment.message_id == msg.id)
+            ).all()
+        )
+    rank = {"sent": 0, "delivered": 1, "read": 2}
+    status = min(statuses, key=lambda s: rank[s], default="sent")
+    return {
+        "id": msg.id,
+        "conversation_id": msg.conversation_id,
+        "sender_id": msg.sender_id,
+        "content": msg.content,
+        "message_type": msg.message_type,
+        "client_temp_id": msg.client_temp_id,
+        "created_at": msg.created_at,
+        "status": status,
+        "attachments": [attachment_dict(a) for a in attachments],
+    }
+
+
+def conversation_dict(db: Session, chat: Conversation, user_id: str) -> dict:
+    members = db.scalars(
+        select(ConversationMember).where(ConversationMember.conversation_id == chat.id)
+    ).all()
+    users = db.scalars(
+        select(User).where(User.id.in_([member.user_id for member in members]))
+    ).all()
+    latest = db.scalar(
+        select(Message)
+        .where(Message.conversation_id == chat.id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
+    unread = db.scalar(
+        select(MessageReceipt)
+        .join(Message)
+        .where(
+            Message.conversation_id == chat.id,
+            MessageReceipt.user_id == user_id,
+            MessageReceipt.status != "read",
+        )
+        .with_only_columns(func.count())
+    )
+    other = next((u for u in users if u.id != user_id), None)
+    return {
+        "id": chat.id,
+        "type": chat.type,
+        "name": chat.name or (other.display_name if other else "Chat"),
+        "avatar_color": chat.avatar_color
+        or (other.avatar_color if other else "#2C6BED"),
+        "updated_at": chat.updated_at,
+        "members": [
+            {**user_dict(u), "role": next(m.role for m in members if m.user_id == u.id)}
+            for u in users
+        ],
+        "last_message": message_dict(db, latest) if latest else None,
+        "unread_count": unread or 0,
+    }

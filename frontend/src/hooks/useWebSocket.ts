@@ -1,0 +1,154 @@
+"use client";
+import { useEffect, useRef } from "react";
+import { API_URL, api } from "@/lib/api";
+import { useAuthStore } from "@/store/useAuthStore";
+import { useChatStore } from "@/store/useChatStore";
+import type { Message } from "@/types";
+export function useWebSocket() {
+  const user = useAuthStore((s) => s.user);
+  const socket = useRef<WebSocket | null>(null);
+  useEffect(() => {
+    if (!user) return;
+    let disposed = false,
+      retry = 0,
+      timer: ReturnType<typeof setTimeout> | undefined;
+    const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const reconnect = () => {
+      if (disposed || !useAuthStore.getState().user) return;
+      useChatStore.getState().setConnection("reconnecting");
+      timer = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++));
+    };
+    const connect = async () => {
+      if (disposed) return;
+      let ticket: string;
+      try {
+        ticket = (await api.ticket()).ticket;
+      } catch {
+        reconnect();
+        return;
+      }
+      if (disposed || useAuthStore.getState().user?.id !== user.id) return;
+
+      const url = new URL(API_URL || window.location.origin);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.pathname = "/ws";
+
+      url.searchParams.set("ticket", ticket);
+      const ws = new WebSocket(url);
+      socket.current = ws;
+      ws.onopen = () => {
+        if (disposed) return;
+        retry = 0;
+        useChatStore.getState().setConnection("connected");
+      };
+      ws.onmessage = async (e) => {
+        if (disposed) return;
+        let data: Record<string, any>;
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          return;
+        }
+        const state = useChatStore.getState();
+        if (data.type === "error") state.setToast(data.message);
+        if (data.type === "message:new") {
+          const msg = data.message as Message;
+          state.addMessage(msg);
+          if (!state.conversations.some((c) => c.id === msg.conversation_id))
+            api
+              .conversations()
+              .then((cs) => {
+                if (!disposed) state.setConversations(cs);
+              })
+              .catch(() => state.setToast("Could not sync chats"));
+          if (msg.sender_id !== user.id) {
+            if (state.activeId === msg.conversation_id) {
+              ws.send(
+                JSON.stringify({
+                  type: "message:read",
+                  conversation_id: msg.conversation_id,
+                }),
+              );
+            } else state.setToast("New message in another chat");
+          }
+        }
+        if (data.type === "receipt:update")
+          state.updateReceipt(data.message_id, data.status);
+        if (data.type === "typing:start" || data.type === "typing:stop") {
+          state.setTyping(
+            data.conversation_id,
+            data.user_id,
+            data.type === "typing:start",
+          );
+          const key = data.conversation_id + ":" + data.user_id;
+          clearTimeout(typingTimers.get(key));
+          typingTimers.delete(key);
+          if (data.type === "typing:start")
+            typingTimers.set(
+              key,
+              setTimeout(() => {
+                typingTimers.delete(key);
+                if (!disposed)
+                  state.setTyping(data.conversation_id, data.user_id, false);
+              }, 3000),
+            );
+        }
+        if (data.type === "presence:update") {
+          const chats = state.conversations.map((c) => ({
+            ...c,
+            members: c.members.map((m) =>
+              m.id === data.user_id ? { ...m, is_online: data.is_online } : m,
+            ),
+          }));
+          state.setConversations(chats);
+          if (!data.is_online)
+            for (const c of chats) state.setTyping(c.id, data.user_id, false);
+        }
+        if (data.type === "group:updated") {
+          api
+            .conversations()
+            .then(async (cs) => {
+              if (disposed) return;
+              state.setConversations(cs);
+              if (
+                cs.some((c) => c.id === data.conversation_id) &&
+                state.activeId === data.conversation_id
+              ) {
+                const messages = await api.messages(data.conversation_id);
+                if (!disposed)
+                  state.setMessages(data.conversation_id, messages);
+              }
+            })
+            .catch(() => {});
+        }
+      };
+      ws.onclose = (e) => {
+        if (disposed) return;
+        socket.current = null;
+        if (e.code === 4401) {
+          // A local logout may have closed the socket before its HTTP response arrived.
+          if (!useAuthStore.getState().signingOut)
+            useAuthStore.getState().clear(true);
+          return;
+        }
+        reconnect();
+      };
+    };
+    connect();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      typingTimers.forEach((t) => clearTimeout(t));
+      socket.current?.close();
+      socket.current = null;
+    };
+  }, [user?.id]);
+  return (event: Record<string, unknown>) => {
+    if (socket.current?.readyState === WebSocket.OPEN) {
+      socket.current.send(JSON.stringify(event));
+      return true;
+    }
+    useChatStore.getState().setToast("Reconnecting. Please try again.");
+    return false;
+  };
+}

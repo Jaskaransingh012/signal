@@ -1,0 +1,8 @@
+*
+!app/
+!migrations/
+!requirements.txt
+!constraints.txt
+!alembic.ini
+!app/core/seed.py
+**/__pycache__

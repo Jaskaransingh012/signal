@@ -1,0 +1,55 @@
+x-api: &api
+  build: ./backend
+  environment:
+    ENVIRONMENT: production
+    DEMO_MODE: "${DEMO_MODE:-true}"
+    SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY}
+    OTP_DELIVERY_URL: "${OTP_DELIVERY_URL:-}"
+    OTP_DELIVERY_TOKEN: "${OTP_DELIVERY_TOKEN:-}"
+    ALLOWED_ORIGINS: https://${CHAT_HOST:?Set CHAT_HOST}
+    DATABASE_URL: ${DATABASE_URL:?Set a PostgreSQL connection URI}
+    FORWARDED_ALLOW_IPS: "172.30.42.2"
+  security_opt: ["no-new-privileges:true"]
+services:
+  migrate:
+    <<: *api
+    command: ["alembic", "upgrade", "head"]
+  api:
+    <<: *api
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.30.42.2
+    environment:
+      CHAT_HOST: ${CHAT_HOST:?Set CHAT_HOST}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.42.0/24
+volumes:
+  certificates:

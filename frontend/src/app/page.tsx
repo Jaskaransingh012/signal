@@ -1,0 +1,376 @@
+"use client";
+import { useEffect, useState } from "react";
+import { MessageCircle } from "lucide-react";
+import { api, hydrate } from "@/lib/api";
+import { useAuthStore, storageKey, savedSession } from "@/store/useAuthStore";
+import { useChatStore } from "@/store/useChatStore";
+import { useWebSocket } from "@/hooks/useWebSocket";
+import type { Conversation, Message } from "@/types";
+import { AuthScreen } from "@/components/AuthScreen";
+import { NavRail } from "@/components/NavRail";
+import { ConversationList } from "@/components/ConversationList";
+import { ChatHeader } from "@/components/ChatHeader";
+import { MessageList } from "@/components/MessageList";
+import { MessageComposer } from "@/components/MessageComposer";
+import { AddContactModal } from "@/components/AddContactModal";
+import { CreateGroupModal } from "@/components/CreateGroupModal";
+import { SettingsModal } from "@/components/SettingsModal";
+import { GroupInfoDrawer } from "@/components/GroupInfoDrawer";
+
+import { ToastContainer } from "@/components/ToastContainer";
+export default function Home() {
+  const user = useAuthStore((s) => s.user),
+    setUser = useAuthStore((s) => s.setUser),
+    chats = useChatStore((s) => s.conversations),
+    activeId = useChatStore((s) => s.activeId),
+    messages = useChatStore((s) => s.messages),
+    typing = useChatStore((s) => s.typing),
+    connection = useChatStore((s) => s.connection);
+  const [loading, setLoading] = useState(true),
+    [modal, setModal] = useState<"add" | "group" | "settings" | null>(null),
+    [info, setInfo] = useState(false),
+    [search, setSearch] = useState(false),
+    [searchText, setSearchText] = useState(""),
+    [dragging, setDragging] = useState(false);
+  const sendEvent = useWebSocket(),
+    state = useChatStore.getState(),
+    active = chats.find((c) => c.id === activeId);
+  useEffect(() => {
+    let disposed = false;
+    localStorage.removeItem("signal-token");
+    localStorage.removeItem("signal-user-id");
+    const clear = () => {
+      setUser(null);
+      useChatStore.setState(useChatStore.getInitialState());
+      setModal(null);
+      setInfo(false);
+      setSearch(false);
+      setSearchText("");
+    };
+    const sync = (event: StorageEvent) => {
+      if (
+        event.key === storageKey &&
+        savedSession()?.id !== useAuthStore.getState().session
+      )
+        window.location.reload();
+    };
+    window.addEventListener("auth-cleared", clear);
+    window.addEventListener("storage", sync);
+    hydrate()
+      .catch(() => {})
+      .finally(() => {
+        if (!disposed) setLoading(false);
+      });
+    return () => {
+      disposed = true;
+      window.removeEventListener("auth-cleared", clear);
+      window.removeEventListener("storage", sync);
+    };
+  }, [setUser]);
+  useEffect(() => {
+    if (!user || connection !== "connected") return;
+    let disposed = false;
+    api
+      .conversations()
+      .then((cs) => {
+        if (disposed) return;
+        state.setConversations(cs);
+        if (!useChatStore.getState().activeId && cs[0])
+          state.setActive(cs[0].id);
+      })
+      .catch(() => state.setToast("Could not load conversations"));
+    return () => {
+      disposed = true;
+    };
+  }, [user?.id, connection]);
+  useEffect(() => {
+    if (!activeId || !user || connection !== "connected") return;
+    let disposed = false;
+    api
+      .messages(activeId)
+      .then(async (list) => {
+        if (disposed) return;
+        state.setMessages(activeId, list);
+        await api.read(activeId);
+        if (!disposed)
+          useChatStore.setState((s) => ({
+            conversations: s.conversations.map((c) =>
+              c.id === activeId ? { ...c, unread_count: 0 } : c,
+            ),
+          }));
+      })
+      .catch(() => {
+        if (!disposed) state.setToast("Could not sync messages");
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [activeId, user?.id, connection]);
+  const logout = async (all = false) => {
+    const session = useAuthStore.getState().session;
+    useAuthStore.setState({ signingOut: true });
+    try {
+      await api.logout(all);
+      if (useAuthStore.getState().session === session)
+        useAuthStore.getState().clear();
+    } catch {
+      useAuthStore.setState({ signingOut: false });
+      if (useAuthStore.getState().session === session)
+        state.setToast("Logout failed. Try again.");
+    }
+  };
+  const openChat = (chat: Conversation) => {
+    state.updateConversation(chat);
+    state.setActive(chat.id);
+  };
+  const select = (id: string) => {
+    state.setActive(id);
+    setSearchText("");
+    setInfo(false);
+    setSearch(false);
+  };
+  const sendMedia = async (
+    file: File,
+    type: "image" | "file" | "voice",
+    caption: string,
+    duration?: number,
+    waveform?: number[],
+  ) => {
+    if (!active || !user) return false;
+    const id = crypto.randomUUID();
+    const localUrl = URL.createObjectURL(file);
+    const optimistic: Message = {
+      id,
+      conversation_id: active.id,
+      sender_id: user.id,
+      content: caption,
+      message_type: type,
+      attachments: [
+        {
+          id: `temp-${id}`,
+          url: localUrl,
+          original_filename: file.name,
+          mime_type: file.type || "application/octet-stream",
+          attachment_type: type,
+          size_bytes: file.size,
+          duration_ms: duration ?? null,
+          waveform: waveform ?? null,
+        },
+      ],
+      client_temp_id: id,
+      created_at: new Date().toISOString(),
+      status: "sending",
+    };
+    state.addMessage(optimistic);
+    try {
+      const result = await api.upload(
+        active.id,
+        file,
+        type,
+        caption,
+        id,
+        duration,
+        waveform,
+      );
+      state.addMessage(result);
+      return true;
+    } catch (e) {
+      state.removeMessage(active.id, id);
+      state.setToast((e as Error).message);
+      return false;
+    } finally {
+      URL.revokeObjectURL(localUrl);
+    }
+  };
+  const send = (content: string) => {
+    if (!active || !user) return false;
+    const temp = crypto.randomUUID();
+    const optimistic: Message = {
+      id: temp,
+      conversation_id: active.id,
+      sender_id: user.id,
+      content,
+      message_type: "text",
+      client_temp_id: temp,
+      attachments: [],
+      created_at: new Date().toISOString(),
+      status: "sending",
+    };
+    if (
+      !sendEvent({
+        type: "message:send",
+        conversation_id: active.id,
+        content,
+        client_temp_id: temp,
+        attachments: [],
+      })
+    )
+      return false;
+    state.addMessage(optimistic);
+    setTimeout(() => {
+      const store = useChatStore.getState();
+      if (
+        store.messages[active.id]?.some(
+          (m) => m.id === temp && m.status === "sending",
+        )
+      ) {
+        store.updateReceipt(temp, "unconfirmed");
+        store.setToast("Send unconfirmed. Check the chat before resending.");
+      }
+    }, 15000);
+    return true;
+  };
+  if (loading)
+    return (
+      <div className="grid h-screen place-items-center bg-[#f6f6f6]">
+        <div className="h-12 w-12 animate-pulse rounded-full bg-[#2C6BED]" />
+      </div>
+    );
+  if (!user) return <AuthScreen />;
+  return (
+    <main className="flex h-screen min-w-[720px] overflow-hidden text-[#1b1b1b]">
+      <NavRail user={user} onSettings={() => setModal("settings")} />
+      <ConversationList
+        chats={chats}
+        activeId={activeId}
+        user={user}
+        onSelect={select}
+        onAdd={() => setModal("add")}
+        onGroup={() => setModal("group")}
+      />
+      <section
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node))
+            setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const file = e.dataTransfer.files[0];
+          if (file) {
+            const input =
+              document.querySelector<HTMLInputElement>("#chat-drop-input");
+            if (input) {
+              const transfer = new DataTransfer();
+              transfer.items.add(file);
+              input.files = transfer.files;
+              input.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+          }
+        }}
+        className="relative flex min-w-0 flex-1 flex-col bg-white"
+      >
+        {dragging && active && (
+          <div className="pointer-events-none absolute inset-3 z-40 grid place-items-center rounded-2xl border-2 border-dashed border-blue-600 bg-blue-50/90 text-lg font-semibold text-blue-700">
+            Drop to attach
+          </div>
+        )}
+        {connection === "reconnecting" && (
+          <div className="bg-[#fff3d6] px-4 py-1 text-center text-xs text-[#775500]">
+            Reconnecting...
+          </div>
+        )}
+        {active ? (
+          <>
+            <ChatHeader
+              chat={active}
+              user={user}
+              typing={(typing[active.id] || []).some((id) => id !== user.id)}
+              onInfo={() => setInfo(!info)}
+              onSearch={() => {
+                setSearch(!search);
+                setSearchText("");
+              }}
+            />
+            {search && (
+              <div className="border-b px-6 py-2">
+                <input
+                  autoFocus
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Search loaded messages"
+                  className="w-full rounded-full bg-[#f1f1f1] px-4 py-2 text-sm outline-none"
+                />
+              </div>
+            )}
+            <MessageList
+              key={"list-" + active.id}
+              chat={active}
+              messages={(messages[active.id] || []).filter(
+                (m) =>
+                  !searchText ||
+                  m.content.toLowerCase().includes(searchText.toLowerCase()) ||
+                  m.attachments?.some((a) =>
+                    a.original_filename
+                      .toLowerCase()
+                      .includes(searchText.toLowerCase()),
+                  ),
+              )}
+              user={user}
+              typing={(typing[active.id] || []).some((id) => id !== user.id)}
+            />
+            <MessageComposer
+              key={active.id}
+              onSend={send}
+              onMedia={sendMedia}
+              onTyping={(active) =>
+                sendEvent({
+                  type: active ? "typing:start" : "typing:stop",
+                  conversation_id: activeId,
+                })
+              }
+            />
+          </>
+        ) : (
+          <div className="grid h-full place-items-center text-center text-[#777]">
+            <div>
+              <MessageCircle
+                size={56}
+                className="mx-auto mb-4 text-[#2C6BED]"
+              />
+              <h2 className="text-xl font-semibold text-[#333]">
+                Select a conversation
+              </h2>
+              <p className="mt-1 text-sm">Your messages will appear here.</p>
+            </div>
+          </div>
+        )}
+      </section>
+      {info && active && (
+        <GroupInfoDrawer
+          chat={active}
+          user={user}
+          onClose={() => setInfo(false)}
+          onUpdate={(c) => {
+            state.updateConversation(c);
+            api
+              .messages(c.id)
+              .then((m) => state.setMessages(c.id, m))
+              .catch(() => {});
+          }}
+        />
+      )}
+      {modal === "add" && (
+        <AddContactModal onClose={() => setModal(null)} onOpen={openChat} />
+      )}
+      {modal === "group" && (
+        <CreateGroupModal onClose={() => setModal(null)} onOpen={openChat} />
+      )}
+      {modal === "settings" && (
+        <SettingsModal
+          user={user}
+          onClose={() => setModal(null)}
+          onUpdate={setUser}
+          onLogout={logout}
+        />
+      )}
+      <ToastContainer />
+    </main>
+  );
+}

@@ -1,0 +1,73 @@
+import asyncio
+from collections import defaultdict
+from contextlib import suppress
+from time import time
+
+from fastapi import WebSocket
+from fastapi.encoders import jsonable_encoder
+
+
+class ConnectionManager:
+    def __init__(self) -> None:
+        self.expiry: dict[WebSocket, float] = {}
+        self.sessions: dict[WebSocket, str] = {}
+        self.connections: dict[str, set[WebSocket]] = defaultdict(set)
+
+    async def connect(
+        self, user_id: str, websocket: WebSocket, key: str, expiry: float
+    ) -> None:
+        await websocket.accept()
+        self.expiry[websocket] = expiry
+        self.sessions[websocket] = key
+        self.connections[user_id].add(websocket)
+
+    def disconnect(self, user_id: str, websocket: WebSocket) -> bool:
+        self.expiry.pop(websocket, None)
+        self.sessions.pop(websocket, None)
+        if websocket not in self.connections.get(user_id, ()):
+            return False
+        self.connections[user_id].discard(websocket)
+        if not self.connections[user_id]:
+            del self.connections[user_id]
+            return True
+        return False
+
+    async def revoke_user(self, user_id: str):
+        families = {
+            self.sessions.get(socket) for socket in self.connections.get(user_id, ())
+        }
+        for family in families:
+            if family:
+                await self.revoke(family)
+
+    async def revoke(self, key: str):
+        targets = [
+            (user_id, socket)
+            for user_id, sockets in self.connections.items()
+            for socket in sockets
+            if self.sessions.get(socket) == key
+        ]
+        for user_id, socket in targets:
+            self.disconnect(user_id, socket)
+            with suppress(RuntimeError, OSError):
+                await socket.close(code=4401)
+
+    async def send(self, user_id: str, event: dict) -> None:
+        for socket in list(self.connections.get(user_id, ())):
+            try:
+                if socket in self.sessions and self.expiry[socket] > time():
+                    await asyncio.wait_for(socket.send_json(jsonable_encoder(event)), 5)
+            except Exception:  # noqa: BLE001 - dead sockets can fail in multiple ways
+                self.sessions.pop(socket, None)
+                with suppress(RuntimeError, OSError):
+                    await socket.close(code=1011)
+
+    async def broadcast(
+        self, user_ids: list[str], event: dict, exclude: str | None = None
+    ) -> None:
+        await asyncio.gather(
+            *(self.send(user_id, event) for user_id in user_ids if user_id != exclude)
+        )
+
+
+manager = ConnectionManager()

@@ -1,0 +1,52 @@
+name: Checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci_only
+          POSTGRES_DB: chat
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:ci_only@localhost:5432/chat
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install -r requirements-dev.txt
+          pip check
+          ruff check app migrations tests
+          ruff format --check app migrations tests
+          alembic upgrade head
+          alembic check
+          SECRET_KEY="$(openssl rand -hex 48)" DEMO_MODE=false ENVIRONMENT=production ALLOWED_ORIGINS=https://chat.example.com python -m checks.postgres_smoke
+          python -m pytest -q
+      - working-directory: frontend
+        run: |
+          npm ci
+          npm audit --audit-level=high
+          npm run build
+          npm run typecheck
+          npx playwright install --with-deps chromium
+          npm test
+      - run: |
+          export SECRET_KEY="$(openssl rand -hex 48)"
+          docker compose config --quiet && docker compose build
+        env:
+          CHAT_HOST: chat.example.com
+          DATABASE_URL: postgresql+psycopg://postgres:ci_only@localhost:5432/chat

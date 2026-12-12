@@ -1,0 +1,110 @@
+from typing import Annotated
+
+from pydantic import BaseModel, Field, SecretStr, StringConstraints, field_validator
+
+
+class Credentials(BaseModel):
+    username: str = Field(pattern=r"^[a-z0-9_]{3,32}$")
+    password: SecretStr = Field(min_length=15, max_length=128)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def normalize(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+class Registration(Credentials):
+    display_name: str = Field(min_length=1, max_length=60, pattern=r"\S")
+
+
+class ProfileUpdate(BaseModel):
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def nonempty_name(cls, value: str | None) -> str | None:
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError("Display name cannot be empty")
+        return value.strip() if value is not None else None
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=60)
+    bio: str | None = Field(default=None, max_length=200)
+    avatar_color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+
+
+class ContactCreate(BaseModel):
+    user_id: str
+    nickname: str | None = Field(default=None, max_length=60)
+
+
+class DirectCreate(BaseModel):
+    user_id: str
+
+
+class GroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    member_ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class MemberCreate(BaseModel):
+    user_id: str
+
+
+class MessageSend(BaseModel):
+    conversation_id: str
+    content: str = Field(min_length=1, max_length=4000)
+    client_temp_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("content", "conversation_id", mode="before")
+    @classmethod
+    def strip_text(cls, value: str) -> str:
+        return value.strip() if isinstance(value, str) else value
+
+
+Pin = Annotated[str, StringConstraints(pattern=r"^[0-9]{4,6}$")]
+Name = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=60, pattern=r"^[^\x00]+$"
+    ),
+]
+Color = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+
+
+class OTPRequest(BaseModel):
+    identifier: str = Field(pattern=r"^(\+[1-9][0-9]{7,14}|[a-z0-9_]{3,30})$")
+
+    @field_validator("identifier", mode="before")
+    @classmethod
+    def normalize(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+class OTPVerify(OTPRequest):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    display_name: Name | None = None
+    avatar_color: Color = "#2C6BED"
+    pin: Pin | None = None
+
+
+class ProfileComplete(BaseModel):
+    profile_token: str = Field(max_length=2048)
+    display_name: Name
+    avatar_color: Color = "#2C6BED"
+    pin: Pin | None = None
+
+
+class PINVerify(BaseModel):
+    pin_challenge_token: str = Field(max_length=2048)
+    pin: Pin
+
+
+class PinChange(BaseModel):
+    pin: Pin
+    current_pin: Pin | None = None
+
+
+class PinRemove(BaseModel):
+    current_pin: Pin
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1, max_length=256)
