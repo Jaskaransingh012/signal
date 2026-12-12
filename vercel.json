@@ -9,7 +9,7 @@
       "root": "backend",
       "framework": "fastapi",
       "entrypoint": "app.main:app",
-      "buildCommand": "if [ \"${VERCEL_ENV:-}\" = production ]; then DATABASE_URL=\"${DATABASE_URL_UNPOOLED:-$DATABASE_URL}\" python -m alembic upgrade head; fi"
+      "buildCommand": "if [ \"${VERCEL_ENV:-}\" = production ]; then DATABASE_URL=\"${DATABASE_URL_UNPOOLED:-$DATABASE_URL}\" python -m app.core.migrate; fi"
     }
   },
   "rewrites": [
