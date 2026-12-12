@@ -92,6 +92,8 @@ def get_s3_storage():
             aws_access_key_id=settings.aws_access_key_id,
             aws_secret_access_key=settings.aws_secret_access_key,
             config=Config(
+                # Use AWS even when a hosting integration supplies another S3 endpoint.
+                ignore_configured_endpoint_urls=True,
                 signature_version="s3v4",
                 retries={"max_attempts": 3, "mode": "standard"},
                 connect_timeout=5,
