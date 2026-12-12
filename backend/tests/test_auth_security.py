@@ -1,6 +1,7 @@
 """Auth contract and lifecycle checks against the isolated fixture database."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from secrets import token_urlsafe
 from threading import Barrier
@@ -15,12 +16,42 @@ from app.core.database import SessionLocal
 from app.core.rate_limit import SlidingWindow
 from app.core.security import digest
 from app.models import OTPChallenge, RefreshSession, User, WebSocketTicket, now
+from app.routers import auth as auth_router
 from app.services import challenges
 
 from .conftest import auth, bearer, login, login_identifier, ws_url
 from .test_websocket import receive_type
 
 ROOT = "/api/auth/"
+
+
+def test_demo_otp_creates_fresh_profiles_without_verified_identities(
+    client, monkeypatch
+):
+    path = ROOT + "demo-otp"
+    signup = {"display_name": "Demo Visitor", "code": "123456"}
+    assert client.post(path, json=signup).status_code == 404
+    monkeypatch.setattr(
+        auth_router, "settings", replace(auth_router.settings, otp_provider="demo")
+    )
+    assert client.post(path, json={**signup, "code": "654321"}).status_code == 400
+    assert (
+        client.post(path, json={**signup, "identifier": "+12025550119"}).status_code
+        == 422
+    )
+    created = [client.post(path, json=signup) for _ in range(2)]
+    assert all(response.status_code == 201 for response in created)
+    sessions = [response.json() for response in created]
+    assert sessions[0]["user"]["id"] != sessions[1]["user"]["id"]
+    with SessionLocal() as db:
+        for session in sessions:
+            user = db.get(User, session["user"]["id"])
+            assert (user.auth_kind, user.phone_number, user.verified_email) == (
+                "demo",
+                None,
+                None,
+            )
+            assert client.get(ROOT + "me", headers=bearer(session)).status_code == 200
 
 
 def request_code(client, identifier="alice"):

@@ -1,6 +1,13 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, SecretStr, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+)
 
 
 class Credentials(BaseModel):
@@ -112,6 +119,13 @@ class OTPVerify(OTPRequest):
     display_name: Name | None = None
     avatar_color: Color = "#2C6BED"
     pin: Pin | None = None
+
+
+class DemoOTP(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: Name
+    code: str = Field(pattern=r"^[0-9]{6}$")
 
 
 class ProfileComplete(BaseModel):

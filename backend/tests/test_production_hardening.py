@@ -32,10 +32,9 @@ def production_env(tmp_path):
         ALLOWED_ORIGINS="https://chat.example.com",
         DATABASE_URL=f"sqlite:///{tmp_path / 'prod.db'}",
         UPLOAD_DIR=str(uploads),
-        OTP_PROVIDER="twilio",
-        TWILIO_ACCOUNT_SID="AC" + "a" * 32,
-        TWILIO_AUTH_TOKEN="a" * 32,
-        TWILIO_FROM_NUMBER="+14155550123",
+        OTP_PROVIDER="resend",
+        RESEND_API_KEY="re_" + "a" * 32,
+        EMAIL_FROM="signal@example.com",
         TRUST_PROXY_HEADERS="false",
     )
 
@@ -48,7 +47,7 @@ def production_env(tmp_path):
         ({"ALLOWED_ORIGINS": "*"}, "ALLOWED_ORIGINS"),
         ({"ALLOWED_ORIGINS": "http://chat.example.com"}, "ALLOWED_ORIGINS"),
         ({"OTP_PROVIDER": "console"}, "OTP_PROVIDER"),
-        ({"TWILIO_AUTH_TOKEN": ""}, "TWILIO_AUTH_TOKEN"),
+        ({"RESEND_API_KEY": ""}, "RESEND_API_KEY"),
     ],
 )
 def test_invalid_production_configs_abort(production_env, override, error):

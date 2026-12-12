@@ -4,10 +4,14 @@ import { ArrowLeft, MessageCircle, ShieldCheck } from "lucide-react";
 import { api, type LoginResult } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 
-type Step = "identifier" | "code" | "pin" | "profile" | "login" | "register";
+type Step =
+  "identifier" | "code" | "demo" | "pin" | "profile" | "login" | "register";
+const initialStep =
+  process.env.NEXT_PUBLIC_DEMO_OTP === "1" ? "demo" : "identifier";
 const titles = {
   identifier: "Welcome to Signal",
   code: "Enter your code",
+  demo: "Try the Signal demo",
   pin: "Enter your Signal PIN",
   profile: "Set up your profile",
   login: "Sign in with password",
@@ -16,6 +20,7 @@ const titles = {
 const actions = {
   identifier: "Send code",
   code: "Verify code",
+  demo: "Verify code",
   pin: "Verify PIN",
   profile: "Finish setup",
   login: "Sign in",
@@ -73,7 +78,7 @@ function CodeInput({
 }
 
 export function AuthScreen() {
-  const [step, setStep] = useState<Step>("identifier"),
+  const [step, setStep] = useState<Step>(initialStep),
     [identifier, setIdentifier] = useState(""),
     [code, setCode] = useState(""),
     [pin, setPin] = useState(""),
@@ -146,6 +151,8 @@ export function AuthScreen() {
           return send(id);
         case "code":
           return finish(await api.verify(id, code));
+        case "demo":
+          return finish(await api.demoOtp(name.trim(), code));
         case "pin":
           return finish(await api.verifyPin(token, pin));
         case "profile":
@@ -161,6 +168,7 @@ export function AuthScreen() {
     busy ||
     (step === "identifier" && !valid) ||
     (step === "code" && (!remaining || code.length !== 6)) ||
+    (step === "demo" && (!name.trim() || code.length !== 6)) ||
     (step === "profile" && !name.trim()) ||
     ((step === "pin" || (step === "profile" && pin !== "")) && pin.length < 4);
   return (
@@ -178,12 +186,12 @@ export function AuthScreen() {
         onSubmit={submit}
         className="relative w-full max-w-[440px] space-y-5 rounded-3xl border border-slate-100 bg-white p-7 shadow-xl shadow-blue-950/10 sm:p-9"
       >
-        {step !== "identifier" && (
+        {step !== initialStep && (
           <button
             type="button"
             aria-label="Back"
             disabled={busy}
-            onClick={() => change("identifier")}
+            onClick={() => change(initialStep)}
             className="absolute left-6 top-7 rounded-full bg-slate-100 p-2"
           >
             <ArrowLeft size={18} />
@@ -246,36 +254,45 @@ export function AuthScreen() {
             </div>
           </>
         )}
-        {step === "profile" && (
+        {(step === "profile" || step === "demo") && (
+          <label className="block text-sm">
+            Display name
+            <input
+              autoFocus={step === "profile"}
+              required
+              value={name}
+              maxLength={60}
+              onChange={(e) => setName(e.target.value)}
+              className={input}
+            />
+          </label>
+        )}
+        {step === "demo" && (
           <>
-            <label className="block text-sm">
-              Display name
-              <input
-                autoFocus
-                required
-                value={name}
-                maxLength={60}
-                onChange={(e) => setName(e.target.value)}
-                className={input}
-              />
-            </label>
-            <fieldset>
-              <legend className="mb-2 text-sm">Avatar color</legend>
-              <div className="flex gap-3">
-                {colors.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-label={"Choose " + c}
-                    aria-pressed={color === c}
-                    onClick={() => setColor(c)}
-                    className={`h-8 w-8 rounded-full ${color === c ? "ring-2 ring-blue-600 ring-offset-2" : ""}`}
-                    style={{ background: c }}
-                  />
-                ))}
-              </div>
-            </fieldset>
+            <p className="text-sm text-slate-600">
+              Enter the demo code <strong>123456</strong> to create your
+              profile.
+            </p>
+            <CodeInput value={code} onChange={setCode} />
           </>
+        )}
+        {step === "profile" && (
+          <fieldset>
+            <legend className="mb-2 text-sm">Avatar color</legend>
+            <div className="flex gap-3">
+              {colors.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={"Choose " + c}
+                  aria-pressed={color === c}
+                  onClick={() => setColor(c)}
+                  className={`h-8 w-8 rounded-full ${color === c ? "ring-2 ring-blue-600 ring-offset-2" : ""}`}
+                  style={{ background: c }}
+                />
+              ))}
+            </div>
+          </fieldset>
         )}
         {(step === "profile" || step === "pin") && (
           <label className="block text-sm">
@@ -345,14 +362,14 @@ export function AuthScreen() {
         >
           {busy ? "Please wait…" : actions[step]}
         </button>
-        {(step === "identifier" || step === "login") && (
+        {(step === initialStep || step === "login") && (
           <button
             disabled={busy}
             className="block w-full text-center text-sm font-medium text-blue-700"
             type="button"
-            onClick={() => change(step === "identifier" ? "login" : "register")}
+            onClick={() => change(step === initialStep ? "login" : "register")}
           >
-            {step === "identifier"
+            {step === initialStep
               ? "Use a password instead"
               : "Create a password account"}
           </button>
