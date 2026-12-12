@@ -96,7 +96,7 @@ Use [render.yaml](render.yaml) for a single API instance with a persistent disk.
 
 Configure the provider using the [Resend email API](https://resend.com/docs/api-reference/emails/send-email) or a provider that supports authenticated SMTP. Use a paid Render service for this disk-backed Blueprint. Verify OTP delivery to a real test recipient before enabling public signup.
 
-For a demo deployment, set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1`. The sign-in screen displays the demo code `123456`. Each successful submission creates a new profile with no verified phone number or email address.
+For a demo deployment, set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1`. Visitors enter a phone number and then see the demo code `123456`. The phone number stays in the browser. Each successful submission creates a new profile with no verified phone number or email address.
 
 Generate independent values for `SECRET_KEY` and, if using ephemeral TURN, `TURN_SHARED_SECRET`:
 

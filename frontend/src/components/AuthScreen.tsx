@@ -5,13 +5,21 @@ import { api, type LoginResult } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 
 type Step =
-  "identifier" | "code" | "demo" | "pin" | "profile" | "login" | "register";
+  | "identifier"
+  | "demo-phone"
+  | "code"
+  | "demo"
+  | "pin"
+  | "profile"
+  | "login"
+  | "register";
 const initialStep =
-  process.env.NEXT_PUBLIC_DEMO_OTP === "1" ? "demo" : "identifier";
+  process.env.NEXT_PUBLIC_DEMO_OTP === "1" ? "demo-phone" : "identifier";
 const titles = {
   identifier: "Welcome to Signal",
+  "demo-phone": "Sign in with your phone number",
   code: "Enter your code",
-  demo: "Try the Signal demo",
+  demo: "Enter your demo code",
   pin: "Enter your Signal PIN",
   profile: "Set up your profile",
   login: "Sign in with password",
@@ -19,6 +27,7 @@ const titles = {
 };
 const actions = {
   identifier: "Send code",
+  "demo-phone": "Continue",
   code: "Verify code",
   demo: "Verify code",
   pin: "Verify PIN",
@@ -37,6 +46,7 @@ const colors = [
 const input =
   "mt-2 block w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100";
 const validId = /^(?:\+[1-9][0-9]{7,14}|[^\s@]+@[^\s@]+\.[a-z]{2,})$/;
+const validPhone = /^\+[1-9][0-9]{7,14}$/;
 const digits = (value: string) => value.replace(/[^0-9]/g, "").slice(0, 6);
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -91,7 +101,10 @@ export function AuthScreen() {
     [clock, setClock] = useState(0),
     [expired, setExpired] = useState(false);
   const id = identifier.trim().toLowerCase();
-  const valid = validId.test(id);
+  const phoneStep = step === "demo-phone";
+  const valid = phoneStep
+    ? validPhone.test(id.replace(/[\s()-]/g, ""))
+    : validId.test(id);
   const remaining = Math.max(0, Math.ceil((deadline - clock) / 1000));
   const cooldown = Math.max(0, remaining - 270);
   useEffect(() => {
@@ -149,6 +162,8 @@ export function AuthScreen() {
       switch (step) {
         case "identifier":
           return send(id);
+        case "demo-phone":
+          return change("demo");
         case "code":
           return finish(await api.verify(id, code));
         case "demo":
@@ -166,7 +181,7 @@ export function AuthScreen() {
   }
   const blocked =
     busy ||
-    (step === "identifier" && !valid) ||
+    ((step === "identifier" || phoneStep) && !valid) ||
     (step === "code" && (!remaining || code.length !== 6)) ||
     (step === "demo" && (!name.trim() || code.length !== 6)) ||
     (step === "profile" && !name.trim()) ||
@@ -207,26 +222,32 @@ export function AuthScreen() {
         <h1 className="text-center text-2xl font-bold tracking-tight">
           {titles[step]}
         </h1>
-        {step === "identifier" && (
+        {(step === "identifier" || phoneStep) && (
           <>
             <label className="block text-sm font-medium">
-              Phone number or email
+              {phoneStep ? "Phone number" : "Phone number or email"}
               <input
                 autoFocus
-                autoComplete="username"
+                autoComplete={phoneStep ? "tel" : "username"}
+                type={phoneStep ? "tel" : "text"}
+                required
                 autoCapitalize="none"
                 spellCheck={false}
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 aria-invalid={!!id && !valid}
-                placeholder="Phone number or email"
-                maxLength={92}
+                placeholder={
+                  phoneStep ? "+91 98765 43210" : "Phone number or email"
+                }
+                maxLength={phoneStep ? 25 : 92}
                 className={input}
               />
               <span
                 className={`mt-2 block text-xs font-normal ${id && !valid ? "text-red-700" : "text-slate-500"}`}
               >
-                Use an international phone number or an email address.
+                {phoneStep
+                  ? "Include the country code."
+                  : "Use an international phone number or an email address."}
               </span>
             </label>
           </>
@@ -271,7 +292,7 @@ export function AuthScreen() {
           <>
             <p className="text-sm text-slate-600">
               Enter the demo code <strong>123456</strong> to create your
-              profile.
+              profile. The code is shown here for the demo.
             </p>
             <CodeInput value={code} onChange={setCode} />
           </>
