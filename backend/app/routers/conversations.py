@@ -116,16 +116,12 @@ def admin_chat(
     db: Session, chat_id: str, user_id: str
 ) -> tuple[Conversation, dict[str, ConversationMember]]:
     # Acquire the write lock before reading privileges and counting admins.
-    # SQLite ignores SELECT FOR UPDATE, so take its write lock with a no-op update.
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(
-            update(Conversation)
-            .where(Conversation.id == chat_id)
-            .values(id=Conversation.id)
-        )
-        chat = db.get(Conversation, chat_id)
-    else:
-        chat = db.get(Conversation, chat_id, with_for_update=True)
+    db.execute(
+        update(Conversation)
+        .where(Conversation.id == chat_id)
+        .values(id=Conversation.id)
+    )
+    chat = db.get(Conversation, chat_id, populate_existing=True)
     if chat is None:
         raise HTTPException(404, "Group not found")
     members = {

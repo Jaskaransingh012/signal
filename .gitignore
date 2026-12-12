@@ -8,7 +8,11 @@ node_modules/
 .pytest_cache/
 .ruff_cache/
 *.tsbuildinfo
-*.db*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.*
 *.sqlite*
 .next-e2e/
 test-results/

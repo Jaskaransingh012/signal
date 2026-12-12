@@ -11,9 +11,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
 
-from app.core.config import ALLOWED_ORIGINS, PRODUCTION, UPLOAD_DIR, settings
-from app.core.database import SessionLocal, engine
+from app.core.config import (
+    ALLOWED_ORIGINS,
+    MAX_VOICE_BYTES,
+    PRODUCTION,
+    UPLOAD_DIR,
+    settings,
+)
+from app.core.database import SessionLocal, engine, initialize_sqlite_schema
 from app.core.group_call_schema import ensure_sqlite_call_schema
 from app.core.logging import configure_logs, request_id_context
 from app.core.message_schema import ensure_sqlite_message_schema
@@ -22,15 +29,17 @@ from app.models import User
 from app.routers import auth, calls, contacts, conversations, messages, ws
 from app.services.call_manager import recover_calls
 from app.services.expiration_worker import expiration_worker
+from app.services.storage_service import get_s3_storage
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     configure_logs()
     if not PRODUCTION:
-        ensure_sqlite_call_schema(engine)
-        ensure_sqlite_message_schema(engine)
-    if not PRODUCTION or settings.media_storage == "database":
+        await run_in_threadpool(ensure_sqlite_call_schema, engine)
+        await run_in_threadpool(ensure_sqlite_message_schema, engine)
+    await run_in_threadpool(initialize_sqlite_schema)
+    if not PRODUCTION or settings.media_storage in {"database", "s3"}:
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not storage_ready():
         raise RuntimeError("UPLOAD_DIR must exist and be writable")
@@ -61,6 +70,11 @@ logger = logging.getLogger(__name__)
 
 @app.exception_handler(RequestValidationError)
 async def invalid_input(request, exc):
+    if request.url.path.endswith("/demo-otp/request"):
+        return JSONResponse(
+            {"detail": "Enter an international phone number with its country code."},
+            400,
+        )
     if request.url.path.endswith(
         (
             "/request-otp",
@@ -101,7 +115,9 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "Untrusted origin"}, 403)
         length = request.headers.get("content-length", "0")
         limit = (
-            11 * 1024 * 1024 if request.url.path.endswith("/messages/media") else 32768
+            max(settings.max_file_size_mb * 1024 * 1024, MAX_VOICE_BYTES) + 1024 * 1024
+            if request.url.path.endswith("/messages/media")
+            else 32768
         )
         if (
             "transfer-encoding" in request.headers
@@ -166,7 +182,9 @@ def health():
         db = "ok"
     except SQLAlchemyError:
         db = "unavailable"
-    storage = "ok" if storage_ready() else "unavailable"
+    disk_ready = storage_ready()
+    remote_ready = settings.media_storage != "s3" or get_s3_storage().check_health()
+    storage = "ok" if disk_ready and remote_ready else "unavailable"
     ready = db == storage == "ok"
     return JSONResponse(
         {"status": "ok" if ready else "degraded", "db": db, "storage": storage},

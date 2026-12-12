@@ -1,5 +1,6 @@
 FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 APP_ENV=production
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 APP_ENV=production \
+    DATABASE_URL=sqlite:////app/data/signal.db UPLOAD_DIR=/app/uploads
 WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \

@@ -1,4 +1,4 @@
-"""Exercise a freshly migrated, disposable PostgreSQL database via HTTPS test clients."""
+"""Exercise fresh SQLite startup via HTTPS test clients."""
 
 from uuid import uuid4
 
@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.core.config import ALLOWED_ORIGINS, PRODUCTION
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, engine
 from app.main import app
 from app.models import User
 from app.services.otp_delivery import get_otp_delivery
@@ -15,12 +15,18 @@ from tests.otp_fixture import InMemoryTestOTPProvider
 
 def main():
     assert PRODUCTION
-    with SessionLocal() as db:
-        assert db.scalar(select(func.count()).select_from(User)) == 0
+    assert engine.dialect.name == "sqlite"
     origin = ALLOWED_ORIGINS[0]
     provider = InMemoryTestOTPProvider()
     app.dependency_overrides[get_otp_delivery] = lambda: provider
     with TestClient(app, base_url=origin, headers={"Origin": origin}) as client:
+        assert client.get("/health").json() == {
+            "status": "ok",
+            "db": "ok",
+            "storage": "ok",
+        }
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(User)) == 0
         identifier = "+14155550123"
         result = client.post("/api/auth/request-otp", json={"identifier": identifier})
         assert result.status_code == 200 and result.json()["expires_in_seconds"] == 300

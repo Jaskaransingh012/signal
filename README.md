@@ -1,19 +1,18 @@
 # Signal Clone
 
-A desktop-style messenger built with Next.js, React, Zustand, FastAPI, SQLAlchemy and Alembic. It supports direct and group chats, contacts, typing indicators, presence and receipts.
+A desktop-style messenger built with Next.js, React, Zustand, FastAPI, SQLite, SQLAlchemy and Alembic. It supports direct and group chats, contacts, typing indicators, presence and receipts.
 
 The server stores readable message content. HTTPS protects the API transport and WebRTC encrypts call media with DTLS-SRTP. The app does not implement Signal Protocol end-to-end message encryption. New group members can read earlier messages.
 
 ## Run locally
 
-Use Python 3.12, SQLite 3.35 or later, and Node.js 24. Copy `backend/.env.example` to `backend/.env`, then set a stable signing key using `openssl rand -hex 32`.
+Use Python 3.12, SQLite 3.35 or later, and Node.js 24. Copy `backend/.env.example` to `backend/.env` and `frontend/.env.example` to `frontend/.env.local`. Set `SECRET_KEY` in `backend/.env` to the output of `openssl rand -hex 32`. The examples enable the demo login on both sides.
 
 ```sh
 cd backend
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
-alembic upgrade head
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --ws-max-size 147456 --reload
 ```
 
@@ -23,9 +22,9 @@ npm ci
 npm run dev
 ```
 
-Open [the local frontend](http://127.0.0.1:3000) and use **Use a password instead → Create a password account**. To exercise phone or email verification locally, configure a real provider or run the browser test suite, which uses an isolated inbox. The local console provider emits delivery events without recording or displaying codes. `python -m app.core.seed` explicitly adds sample content to disposable data.
+Open [the local frontend](http://127.0.0.1:3000), enter a phone number, and use the displayed code `123456` to create a demo profile. You can also choose **Use a password instead → Create a password account**. To exercise OTP delivery, set `NEXT_PUBLIC_DEMO_OTP=0` and configure an email provider, or run the browser test suite with its isolated OTP inbox. `python -m app.core.seed` explicitly adds sample content to disposable data.
 
-Run `alembic upgrade head` on versioned databases before starting the API. Back up existing data before migration. For an unversioned database, work on a copy and establish its schema version before migration. Never point new registration at unverified legacy identities.
+The API creates and versions `backend/signal.db` on first startup and upgrades versioned SQLite files on later starts. Override `DATABASE_URL` to use another file or database. Back up existing data before upgrades. For an unversioned database, work on a copy and establish its schema version before migration.
 
 ## Authentication & Security Architecture
 
@@ -73,15 +72,16 @@ HTTP limits return 429 and Retry-After. The limiter is thread-safe, bounded and 
 
 ## Production Deployment & Security Checklist
 
-Use [render.yaml](render.yaml) for a single API instance with a persistent disk. With SQLite, run Alembic in the start command because the persistent disk is only available at runtime. A managed PostgreSQL deployment can run migrations from a pre-deploy command. Keep persistent storage for uploads in either setup. [Render disk behavior](https://render.com/docs/disks)
+Use [render.yaml](render.yaml) for a single API instance. The Blueprint mounts a persistent disk and stores SQLite at `/var/data/signal.db`. Without a persistent disk, the app can initialize an empty database but will lose accounts and messages when the filesystem resets. S3 stores attachment bytes, while SQLite stores accounts, messages and object keys. Keep the SQLite backend on a host with a persistent filesystem and point the Vercel frontend at its HTTPS origin. [Render disk behavior](https://render.com/docs/disks)
 
 | Platform | Variable | Configuration |
 | --- | --- | --- |
 | Render | `APP_ENV` | `production`, the default |
 | Render | `SECRET_KEY` | Required, generated with `openssl rand -hex 32` and stored as a secret |
 | Render | `ALLOWED_ORIGINS` | Required. Comma-separated HTTPS frontend origins, with no wildcard, path, or trailing slash |
-| Render | `DATABASE_URL` | Required. `sqlite:////var/data/signal.db` or a managed PostgreSQL URI with verified TLS |
-| Render | `UPLOAD_DIR` | Required writable absolute path. The Blueprint uses `/var/data/uploads` |
+| Render | `DATABASE_URL` | The Blueprint sets `sqlite:////var/data/signal.db`. The application default is `sqlite:///./signal.db`. |
+| Render | `UPLOAD_DIR` | The Blueprint uses `/var/data/uploads` for staging and legacy disk attachments |
+| Render | `MEDIA_STORAGE` | The Blueprint uses `s3` for new attachments |
 | Render | `OTP_PROVIDER` | Required. Use `resend` or `smtp` for email verification, or `demo` for demo profiles |
 | Render | `RESEND_API_KEY`, `EMAIL_FROM` | Required for Resend. Verify the sender domain |
 | Render | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM` | Required for SMTP. Use authenticated TLS and a verified sender |
@@ -96,7 +96,11 @@ Use [render.yaml](render.yaml) for a single API instance with a persistent disk.
 
 Configure the provider using the [Resend email API](https://resend.com/docs/api-reference/emails/send-email) or a provider that supports authenticated SMTP. Use a paid Render service for this disk-backed Blueprint. Verify OTP delivery to a real test recipient before enabling public signup.
 
-For a demo deployment, set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1`. Visitors enter a phone number and then see the demo code `123456`. The phone number stays in the browser. Each successful submission creates a new profile with no verified phone number or email address.
+For a demo deployment, set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1`. Visitors enter a phone number and then see the demo code `123456`. Other users can find demo profiles by number or display name. Each number can create one demo profile. A development server accessed directly through loopback lets returning demo users reopen the same account and ID. The demo number is stored separately from verified sign-in identities.
+
+To use a private AWS S3 bucket on Render or locally, set `MEDIA_STORAGE=s3`, `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` in the environment. Grant `s3:ListBucket` on the bucket for readiness and `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on `attachments/*`. Keep the credentials in secret environment variables. With `MEDIA_STORAGE=s3`, new uploads use S3 and existing disk or database attachments remain readable from their original storage. Set `MAX_FILE_SIZE_MB` and `NEXT_PUBLIC_MAX_FILE_SIZE_MB` together to override the default 25 MB file limit. Voice notes have a separate 10 MB limit.
+
+On Vercel, use the external PostgreSQL `DATABASE_URL` and set `SIGNAL_AWS_S3_BUCKET`, `SIGNAL_AWS_REGION`, `SIGNAL_AWS_ACCESS_KEY_ID`, and `SIGNAL_AWS_SECRET_ACCESS_KEY` for the private AWS bucket. The `SIGNAL_` prefix keeps the app's storage credentials separate from marketplace integration variables.
 
 Generate independent values for `SECRET_KEY` and, if using ephemeral TURN, `TURN_SHARED_SECRET`:
 
@@ -130,7 +134,7 @@ alembic check
 | backend/migrations | Versioned Alembic schema |
 | frontend/src/lib and hooks | API transport, refresh coordination and ticket handshakes |
 | frontend/src/store and components | Auth state, onboarding, settings and chat UI |
-| backend/tests, backend/checks and frontend/e2e | API, PostgreSQL and browser regression checks |
+| backend/tests, backend/checks and frontend/e2e | API, SQLite and browser regression checks |
 
 ## Messaging behavior
 
@@ -160,7 +164,7 @@ npx playwright install chromium
 npm test
 ```
 
-For installed Chrome use `CHROME_CHANNEL=chrome npm test`. Browser tests use loopback origins, a temporary SQLite database, and a test-only OTP inbox. [CI](.github/workflows/checks.yml) also runs migrations and production-mode auth against disposable PostgreSQL with a test provider.
+For installed Chrome use `CHROME_CHANNEL=chrome npm test`. Browser tests use loopback origins, a temporary SQLite database, and a test-only OTP inbox. [CI](.github/workflows/checks.yml) checks fresh SQLite startup, production-mode authentication, and migration metadata against a disposable database.
 
 ## AWS EC2 backend and Amplify frontend
 
@@ -230,7 +234,7 @@ Open **Chat info** to choose Off, 30 seconds, 5 minutes, 1 hour, 1 day, or 1 wee
 
 The server enforces deadlines on history, unread counts, and attachment reads. Each five-second cleanup sweep deletes expired messages and their uploaded files, then notifies connected members. The browser also removes expired messages locally and revokes cached media URLs. Files already saved outside the app remain with the recipient.
 
-Run `alembic upgrade head` before deploying. Revision `04e7ade3156b` adds the message-polish schema. Local SQLite startup can apply it in place. A reset is unnecessary. The default file is `backend/messenger.db`; check `DATABASE_URL` before resetting any disposable demo database. New demo databases start with the timer Off and include sample reactions and a quote.
+Run `alembic upgrade head` before deploying. Revision `04e7ade3156b` adds the message-polish schema. Local SQLite startup can apply it in place. A reset is unnecessary. The default file is `backend/signal.db`; check `DATABASE_URL` before resetting any disposable demo database. New demo databases start with the timer Off and include sample reactions and a quote.
 
 ```mermaid
 erDiagram
@@ -362,6 +366,6 @@ WebSockets carry JSON signaling. The single API worker owns the room registry an
 
 Group summaries ship with `GET /api/conversations`. The authenticated, membership-checked `GET /api/conversations/{id}/active-call` returns the live roster so the banner can recover after a reload. The `call_participants` table stores each join or declined invitation with a UUID, a cascading foreign key to `call_logs`, an indexed user ID, timestamps, and status.
 
-Run `alembic upgrade head` before starting a deployed backend. Revision `ab06cd34ef82` allows video in `call_logs`. Local SQLite startup repairs the old call schema in place, preserving call and participant history. Back up the file configured by `DATABASE_URL` before any manual reset. The default local file is `backend/messenger.db`. The EC2 Compose stack uses `signal.db` in its named volume.
+Run `alembic upgrade head` before starting a deployed backend. Revision `ab06cd34ef82` allows video in `call_logs`. Local SQLite startup repairs the old call schema in place, preserving call and participant history. Back up the file configured by `DATABASE_URL` before any manual reset. The default local file is `backend/signal.db`. The EC2 Compose stack uses `signal.db` in its named volume.
 
 To try a three-person video call, sign in as Alice, Bob, and Maya in separate browser profiles and open **Engineering Team**. Start from Alice's camera button, join from Bob's invitation, and dismiss Maya's invitation before joining from the banner. Toggle a camera, switch to spotlight, and dock one view while talking. After the last person leaves, check the **Calls** tab for the video entry and three participants.

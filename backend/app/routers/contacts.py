@@ -44,6 +44,7 @@ def search(
             "last_seen": None,
             "bio": "",
             "is_contact": other.id in saved,
+            "demo_phone_number": other.demo_phone_number,
             "phone_number": other.phone_number
             if (other.id in saved or matches_phone(other.phone_number, q))
             else None,
@@ -64,6 +65,7 @@ def contacts(user: User = Depends(get_current_user), db: Session = Depends(get_d
         {
             **user_dict(other),
             "phone_number": other.phone_number,
+            "demo_phone_number": other.demo_phone_number,
             "nickname": contact.nickname,
         }
         for contact, other in rows
@@ -107,5 +109,6 @@ def add_contact(
     return {
         **user_dict(other),
         "phone_number": other.phone_number,
+        "demo_phone_number": other.demo_phone_number,
         "nickname": nickname,
     }

@@ -1,9 +1,11 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, event
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import DATABASE_URL
+from app.core.config import BACKEND, DATABASE_URL
 
 engine = create_engine(
     DATABASE_URL,
@@ -32,6 +34,22 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 class Base(DeclarativeBase):
     pass
+
+
+def initialize_sqlite_schema() -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as connection:
+        # Serialize schema initialization across concurrent startup processes.
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        tables = set(inspect(connection).get_table_names())
+        config = Config(str(BACKEND / "alembic.ini"))
+        config.attributes["connection"] = connection
+        if "alembic_version" in tables:
+            command.upgrade(config, "head")
+        Base.metadata.create_all(bind=connection)
+        if not tables:
+            command.stamp(config, "head")
 
 
 def get_db() -> Generator[Session, None, None]:

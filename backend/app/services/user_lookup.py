@@ -54,6 +54,12 @@ def _phone_match(phone: str):
     )
 
 
+def _demo_phone_match(phone: str):
+    return User.demo_phone_number.in_(
+        {f"+{digits}" for digits in _phone_equivalents(phone)}
+    )
+
+
 def find_user_by_identifier(db: Session, identifier: str) -> User | None:
     phone = phone_identifier(identifier)
     if phone is not None:
@@ -62,6 +68,9 @@ def find_user_by_identifier(db: Session, identifier: str) -> User | None:
             users = db.scalars(select(User).where(condition).limit(2)).all()
             if users:
                 return users[0] if len(users) == 1 else None
+        demos = db.scalars(select(User).where(_demo_phone_match(phone)).limit(2)).all()
+        if demos:
+            return demos[0] if len(demos) == 1 else None
     username = normalize_username(identifier)
     if not username:
         return None
@@ -77,9 +86,24 @@ def search_users(
     username = normalize_username(query)
     if not username or limit <= 0:
         return []
-    if phone_identifier(query) is not None:
-        user = find_user_by_identifier(db, query)
-        return [user] if user is not None and user.id not in exclude_user_ids else []
+    phone = phone_identifier(query)
+    if phone is not None:
+        exact = find_user_by_identifier(db, query)
+        primary = (
+            [exact] if exact is not None and exact.id not in exclude_user_ids else []
+        )
+        if limit == len(primary):
+            return primary
+        excluded = exclude_user_ids | {user.id for user in primary}
+        demos = list(
+            db.scalars(
+                select(User)
+                .where(User.id.not_in(excluded), _demo_phone_match(phone))
+                .order_by(func.lower(User.display_name), User.id)
+                .limit(limit - len(primary))
+            )
+        )
+        return primary + demos
     exact = func.lower(User.username) == username
     filters = [func.lower(User.username).contains(username, autoescape=True)]
     if not query.lstrip().startswith("@"):

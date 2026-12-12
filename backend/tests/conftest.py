@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 DB_FILE = Path(tempfile.mkdtemp()) / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_FILE}"
 os.environ["UPLOAD_DIR"] = str(DB_FILE.parent / "uploads")
+os.environ["MEDIA_STORAGE"] = "filesystem"
+os.environ["MAX_FILE_SIZE_MB"] = "25"
 os.environ["APP_ENV"] = "test"
 os.environ["OTP_PROVIDER"] = "console"
 os.environ["SECRET_KEY"] = token_hex(32)

@@ -1,5 +1,9 @@
+import logging
 from email.utils import format_datetime
+from urllib.parse import quote
 
+from anyio import CancelScope
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import select
@@ -21,7 +25,12 @@ from app.models import (
 )
 from app.schemas import ReactionUpdate
 from app.services.chat import member_or_403, message_dict
-from app.services.media_service import DatabaseAttachmentResponse, save
+from app.services.media_service import (
+    DatabaseAttachmentResponse,
+    download_mime,
+    s3_key,
+    save,
+)
 from app.services.media_service import target as media_target
 from app.services.media_service import waveform as media_waveform
 from app.services.message_state import (
@@ -34,10 +43,12 @@ from app.services.message_state import (
     visible_message,
 )
 from app.services.receipts import advance, notify
+from app.services.storage_service import S3AttachmentResponse, get_s3_storage
 from app.services.ws_manager import manager
 
 router = APIRouter(prefix="/api/conversations", tags=["messages"])
 attachments_router = APIRouter(prefix="/api/attachments", tags=["attachments"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/{chat_id}/messages")
@@ -164,11 +175,24 @@ async def upload_media(
                 raise HTTPException(404, "Message unavailable")
             return message_dict(db, existing)
     db.rollback()
-    key, name, mime, size = await save(file, attachment_type)
+    staged_key, name, mime, size, attachment_type = await save(file, attachment_type)
+    path = media_target(staged_key)
+    storage = get_s3_storage() if settings.media_storage == "s3" else None
+    key = staged_key
+    uploaded = False
     try:
         member_or_403(db, chat_id, user.id)
         validate_reply(db, chat_id, reply_to_message_id)
         chat = db.get(Conversation, chat_id)
+        if storage is not None:
+            key = s3_key(chat.id, name)
+            db.rollback()
+            with CancelScope(shield=True), path.open("rb") as data:
+                uploaded = True
+                await storage.upload_file(key, data, mime)
+            member_or_403(db, chat_id, user.id)
+            validate_reply(db, chat_id, reply_to_message_id)
+            chat = db.get(Conversation, chat_id)
         message = Message(
             conversation_id=chat_id,
             sender_id=user.id,
@@ -193,9 +217,7 @@ async def upload_media(
         )
         db.add(attachment)
         if settings.media_storage == "database":
-            path = media_target(key)
             data = path.read_bytes()
-            path.unlink()
             db.flush()
             db.add(MessageAttachmentContent(attachment_id=attachment.id, data=data))
         peers = list(
@@ -216,18 +238,30 @@ async def upload_media(
                 )
         chat.updated_at = now()
         db.commit()
-    except BaseException:
+    except BaseException as exc:
         db.rollback()
-        media_target(key).unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
+        if uploaded:
+            try:
+                with CancelScope(shield=True):
+                    await storage.delete_file(key)
+            except (BotoCoreError, ClientError):
+                logger.warning("Could not clean up failed attachment upload")
+        if isinstance(exc, (BotoCoreError, ClientError)):
+            raise HTTPException(503, "Attachment storage unavailable") from None
         raise
+    finally:
+        if storage is not None or settings.media_storage == "database":
+            path.unlink(missing_ok=True)
     result = message_dict(db, message)
     await manager.broadcast(peers, {"type": "message:new", "message": result})
     return result
 
 
 @attachments_router.get("/{attachment_id}")
-def get_attachment(
+async def get_attachment(
     attachment_id: str,
+    request: Request,
     download: int = 0,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -251,12 +285,25 @@ def get_attachment(
         else "private, max-age=3600",
     }
     response_options = {
-        "media_type": attachment.mime_type,
+        "media_type": download_mime(filename, attachment.mime_type)
+        if disposition == "attachment"
+        else attachment.mime_type,
         "filename": filename,
         "content_disposition_type": disposition,
         "headers": headers,
     }
-    if settings.media_storage == "database":
+    if attachment.storage_key.startswith("attachments/"):
+        headers["Content-Disposition"] = (
+            f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}"
+        )
+        try:
+            item = await get_s3_storage().get_object_stream(
+                attachment.storage_key, request.headers.get("range")
+            )
+        except (BotoCoreError, ClientError):
+            raise HTTPException(503, "Attachment storage unavailable") from None
+        return S3AttachmentResponse(item, response_options["media_type"], headers)
+    if settings.media_storage in {"database", "s3"}:
         stored = db.get(MessageAttachmentContent, attachment.id)
         if stored is not None:
             headers["ETag"] = f'"{attachment.id}"'

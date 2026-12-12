@@ -6,14 +6,6 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: ci_only
-          POSTGRES_DB: chat
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,7 +16,6 @@ jobs:
           node-version: "24"
       - working-directory: backend
         env:
-          DATABASE_URL: postgresql+psycopg://postgres:ci_only@localhost:5432/chat
           APP_ENV: production
           ALLOWED_ORIGINS: https://chat.example.com
           UPLOAD_DIR: /tmp/signal-ci-storage
@@ -39,10 +30,10 @@ jobs:
           ruff format --check app migrations tests
           export SECRET_KEY="$(openssl rand -hex 32)"
           export RESEND_API_KEY="re_$(openssl rand -hex 16)"
+          export DATABASE_URL="sqlite:///$(mktemp -d)/signal.db"
           mkdir -p "$UPLOAD_DIR"
-          alembic upgrade head
+          python -m checks.sqlite_smoke
           alembic check
-          python -m checks.postgres_smoke
           python -m pytest -q
       - working-directory: frontend
         env:

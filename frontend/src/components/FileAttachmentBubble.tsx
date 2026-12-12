@@ -1,5 +1,5 @@
 "use client";
-import { Download, FileText } from "lucide-react";
+import { Download } from "lucide-react";
 import type { Attachment } from "@/types";
 import { useAuthenticatedMedia } from "@/hooks/useAuthenticatedMedia";
 
@@ -20,6 +20,9 @@ export function FileAttachmentBubble({
   const { blobUrl, loading, error, downloadFile } = useAuthenticatedMedia(
     item.url,
   );
+  const badge =
+    /[^.]\.([a-z0-9]{1,5})$/i.exec(item.original_filename)?.[1].toUpperCase() ??
+    "FILE";
 
   return (
     <div
@@ -28,7 +31,7 @@ export function FileAttachmentBubble({
       <span
         className={`grid h-10 w-10 shrink-0 place-items-center rounded-full ${own ? "bg-white/20 text-white" : "bg-[#dfe8ff] text-[#2C6BED]"}`}
       >
-        <FileText size={20} />
+        <span className="text-[10px] font-bold">{badge}</span>
       </span>
       <div className="min-w-0 flex-1">
         <p

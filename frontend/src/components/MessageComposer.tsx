@@ -22,7 +22,10 @@ const formatSize = (n: number) =>
       : `${(n / 1048576).toFixed(1)} MB`;
 
 const isImageFile = (file: File) =>
-  file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+  /^image\/(png|jpeg|gif|webp)$/.test(file.type) ||
+  /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+
+const maxFileSizeMb = Number(process.env.NEXT_PUBLIC_MAX_FILE_SIZE_MB || "25");
 
 export function MessageComposer({
   onSend,
@@ -94,8 +97,8 @@ export function MessageComposer({
   const toast = (message: string) => useChatStore.getState().setToast(message);
 
   function choose(file: File, type?: Kind | null) {
-    if (file.size > 10 * 1024 * 1024) {
-      toast("Attachment exceeds 10 MB");
+    if (file.size > maxFileSizeMb * 1024 * 1024) {
+      toast(`Attachment exceeds ${maxFileSizeMb} MB`);
       return;
     }
     if (!file.size) {
@@ -105,7 +108,7 @@ export function MessageComposer({
     const inferred: Kind = isImageFile(file) ? "image" : "file";
     setStaged({
       file,
-      type: type === "image" && inferred === "image" ? "image" : inferred,
+      type: type === "file" ? "file" : inferred,
     });
   }
 

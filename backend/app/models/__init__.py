@@ -45,6 +45,9 @@ class User(Base):
     phone_number: Mapped[str | None] = mapped_column(
         String(16), index=True, unique=True
     )
+    demo_phone_number: Mapped[str | None] = mapped_column(
+        String(16), index=True, unique=True
+    )
     verified_email: Mapped[str | None] = mapped_column(
         String(100), index=True, unique=True
     )
@@ -208,7 +211,9 @@ class MessageAttachment(Base):
     message_id: Mapped[str] = mapped_column(
         ForeignKey("messages.id", ondelete="CASCADE"), index=True
     )
-    storage_key: Mapped[str] = mapped_column(String(48), unique=True)
+    storage_key: Mapped[str] = mapped_column(
+        String(160).with_variant(String(48), "sqlite"), unique=True
+    )
     original_filename: Mapped[str] = mapped_column(String(120))
     mime_type: Mapped[str] = mapped_column(String(100))
     attachment_type: Mapped[str] = mapped_column(String(10))

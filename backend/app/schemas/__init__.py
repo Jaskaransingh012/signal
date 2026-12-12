@@ -107,11 +107,27 @@ class OTPRequest(BaseModel):
         max_length=92,
         pattern=r"^(\+[1-9][0-9]{7,14}|[a-z0-9_+'-]+(?:\.[a-z0-9_+'-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})$",
     )
+    mode: Literal["login", "register"] | None = None
+    username: str | None = Field(default=None, pattern=r"^[a-z0-9_]{3,32}$")
 
     @field_validator("identifier", mode="before")
     @classmethod
     def normalize(cls, value):
-        return value.strip().lower() if isinstance(value, str) else value
+        if not isinstance(value, str):
+            return value
+        value = value.strip().lower()
+        return (
+            value.translate(str.maketrans("", "", " -().\t\r\n"))
+            if value.startswith("+")
+            else value
+        )
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def normalize_username(cls, value):
+        return (
+            value.strip().removeprefix("@").lower() if isinstance(value, str) else value
+        )
 
 
 class OTPVerify(OTPRequest):
@@ -121,10 +137,14 @@ class OTPVerify(OTPRequest):
     pin: Pin | None = None
 
 
-class DemoOTP(BaseModel):
+class DemoPhone(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    display_name: Name
+    phone_number: str = Field(pattern=r"^\+[1-9][0-9]{7,14}$")
+
+
+class DemoOTP(DemoPhone):
+    display_name: Name | None = None
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 

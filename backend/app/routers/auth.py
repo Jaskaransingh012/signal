@@ -1,7 +1,8 @@
 from secrets import token_hex
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -18,6 +19,7 @@ from app.models import RefreshSession, User, now
 from app.schemas import (
     Credentials,
     DemoOTP,
+    DemoPhone,
     OTPRequest,
     OTPVerify,
     PinChange,
@@ -34,21 +36,85 @@ from app.services.otp_delivery import OTPDeliveryService, get_otp_delivery
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-@router.post("/demo-otp", status_code=201)
-def demo_otp(
-    body: DemoOTP,
+def local_demo_login(request: Request) -> bool:
+    return (
+        settings.app_env == "development"
+        and request.client is not None
+        and request.client.host in {"127.0.0.1", "::1"}
+        and request.url.hostname in {"localhost", "127.0.0.1", "::1"}
+        and not any(
+            name in request.headers
+            for name in ("forwarded", "x-forwarded-for", "x-forwarded-host")
+        )
+    )
+
+
+def demo_account(db: Session, phone: str):
+    return db.scalar(
+        select(User).where(User.auth_kind == "demo", User.demo_phone_number == phone)
+    )
+
+
+@router.post("/demo-otp/request")
+def request_demo_otp(
+    body: DemoPhone,
     request: Request,
     db: Session = Depends(get_db),
     limits: SlidingWindow = Depends(get_limiter),
 ):
     if settings.otp_provider != "demo":
         raise HTTPException(404, "Demo sign-in is unavailable")
+    limits.check(request, "request-demo-otp", 10)
+    existing = demo_account(db, body.phone_number)
+    if (existing and not local_demo_login(request)) or db.scalar(
+        select(User.id).where(User.phone_number == body.phone_number)
+    ):
+        raise HTTPException(
+            409,
+            {
+                "code": "PHONE_ALREADY_EXISTS",
+                "message": "This phone number already has an account.",
+            },
+        )
+    challenges.challenge(db, "demo:" + body.phone_number, "123456")
+    return {"requires_profile": existing is None}
+
+
+@router.post("/demo-otp", status_code=201)
+def demo_otp(
+    body: DemoOTP,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    limits: SlidingWindow = Depends(get_limiter),
+):
+    if settings.otp_provider != "demo":
+        raise HTTPException(404, "Demo sign-in is unavailable")
     limits.check(request, "demo-otp", 12)
-    if body.code != "123456":
-        raise HTTPException(400, "Invalid demo code")
+    challenges.consume(db, "demo:" + body.phone_number, body.code)
+    returning = demo_account(db, body.phone_number)
+    if returning and local_demo_login(request):
+        response.status_code = 200
+        return challenges.finish_login(db, returning, request)
+    existing = (
+        select(User.id)
+        .where(
+            or_(
+                User.demo_phone_number == body.phone_number,
+                User.phone_number == body.phone_number,
+            )
+        )
+        .limit(1)
+    )
+    duplicate = HTTPException(409, "This phone number already has an account.")
+    if db.scalar(existing):
+        raise duplicate
+    if not body.display_name:
+        raise HTTPException(400, "Enter a display name to create your profile")
     user = User(
         username="demo_" + token_hex(12),
         auth_kind="demo",
+        demo_phone_number=body.phone_number,
         password_hash="!",
         display_name=body.display_name,
         avatar_initials="".join(part[0] for part in body.display_name.split())[
@@ -56,7 +122,13 @@ def demo_otp(
         ].upper()[:4],
     )
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        if db.scalar(existing):
+            raise duplicate from None
+        raise
     return sessions.issue(db, user, request)
 
 
@@ -70,6 +142,36 @@ def request_otp(
 ):
     limits.check(request, "request-otp", 5, body.identifier)
     limits.check(request, "request-otp-ip", 20)
+    if body.mode:
+        existing = challenges.lookup(db, body.identifier)
+        if body.mode == "login" and not existing:
+            raise HTTPException(
+                404,
+                {
+                    "code": "ACCOUNT_NOT_FOUND",
+                    "message": "No account found. Please register first.",
+                },
+            )
+        if body.mode == "register" and existing:
+            raise HTTPException(
+                409,
+                {
+                    "code": "PHONE_ALREADY_EXISTS",
+                    "message": "This number or email is already registered. Please sign in instead.",
+                },
+            )
+        if (
+            body.mode == "register"
+            and body.username
+            and challenges.lookup(db, body.username)
+        ):
+            raise HTTPException(
+                409,
+                {
+                    "code": "USERNAME_ALREADY_EXISTS",
+                    "message": "This username is already taken.",
+                },
+            )
     return challenges.request_code(db, body.identifier, provider)
 
 

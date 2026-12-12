@@ -12,6 +12,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 BACKEND = Path(__file__).resolve().parents[2]
+DEFAULT_DATABASE_URL = "sqlite:///./signal.db"
 load_dotenv(BACKEND / ".env", override=False)
 
 
@@ -36,6 +37,11 @@ class Settings:
     database_url: str
     upload_dir: Path
     media_storage: str
+    max_file_size_mb: int
+    aws_s3_bucket: str
+    aws_region: str
+    aws_access_key_id: str
+    aws_secret_access_key: str
     otp_provider: str
     otp_credentials: dict[str, str]
     turn_urls: tuple[str, ...]
@@ -91,22 +97,24 @@ class Settings:
                 raise RuntimeError(
                     "ALLOWED_ORIGINS requires explicit HTTPS origins in production"
                 )
-        database = (
-            required("DATABASE_URL")
-            if production
-            else os.getenv("DATABASE_URL", "sqlite:///./messenger.db")
-        )
+        database = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
         if database.startswith(("postgres://", "postgresql://")):
             database = "postgresql+psycopg://" + database.split("://", 1)[1]
         try:
             parsed = make_url(database)
         except ArgumentError:
             raise RuntimeError("Invalid DATABASE_URL") from None
+        on_vercel = os.getenv("VERCEL") == "1"
+        if production and on_vercel and parsed.drivername == "sqlite":
+            raise RuntimeError(
+                "Vercel production requires a persistent external database"
+            )
         if parsed.drivername not in {"sqlite", "postgresql+psycopg"} or (
             production
             and parsed.drivername == "sqlite"
             and (
-                not Path(parsed.database or "").is_absolute()
+                not parsed.database
+                or parsed.database == ":memory:"
                 or parsed.query.get("mode") == "memory"
             )
         ):
@@ -114,15 +122,29 @@ class Settings:
                 "DATABASE_URL must use persistent SQLite or PostgreSQL with psycopg"
             )
         media_storage = os.getenv("MEDIA_STORAGE", "filesystem")
-        if media_storage not in {"filesystem", "database"}:
-            raise RuntimeError("MEDIA_STORAGE must be filesystem or database")
+        if media_storage not in {"filesystem", "database", "s3"}:
+            raise RuntimeError("MEDIA_STORAGE must be filesystem, database or s3")
+        max_file_size_mb = int(os.getenv("MAX_FILE_SIZE_MB", "25"))
+        if not 1 <= max_file_size_mb <= 100:
+            raise RuntimeError("MAX_FILE_SIZE_MB must be between 1 and 100")
+        bucket, region, access, secret = (
+            required(f"SIGNAL_{name}" if on_vercel else name)
+            if media_storage == "s3"
+            else ""
+            for name in (
+                "AWS_S3_BUCKET",
+                "AWS_REGION",
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+            )
+        )
         upload = (
             required("UPLOAD_DIR")
             if production and media_storage == "filesystem"
             else os.getenv(
                 "UPLOAD_DIR",
                 str(Path(gettempdir()) / "signal-media")
-                if media_storage == "database"
+                if media_storage in {"database", "s3"}
                 else str(BACKEND / "uploads"),
             )
         )
@@ -197,6 +219,11 @@ class Settings:
             database,
             Path(upload).resolve(),
             media_storage,
+            max_file_size_mb,
+            bucket,
+            region,
+            access,
+            secret,
             provider,
             credentials,
             urls,
@@ -214,6 +241,7 @@ SECRET_KEY = settings.secret_key
 ALLOWED_ORIGINS = settings.allowed_origins
 DATABASE_URL = settings.database_url
 UPLOAD_DIR = settings.upload_dir
+MAX_VOICE_BYTES = 10 * 1024 * 1024
 
 MAX_GROUP_CALL_PARTICIPANTS = int(os.getenv("MAX_GROUP_CALL_PARTICIPANTS", "6"))
 if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 6:

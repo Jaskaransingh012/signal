@@ -1,6 +1,6 @@
-import codecs
 import json
 import math
+import mimetypes
 import os
 import re
 from pathlib import Path
@@ -11,7 +11,7 @@ from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.core.config import UPLOAD_DIR
+from app.core.config import MAX_VOICE_BYTES, UPLOAD_DIR, settings
 
 CHUNK = 65536
 
@@ -34,45 +34,18 @@ class DatabaseAttachmentResponse(FileResponse):
             await super().__call__({**scope, "extensions": extensions}, receive, send)
 
 
-BLOCKED = {
-    ".exe",
-    ".sh",
-    ".bat",
-    ".js",
-    ".mjs",
-    ".cjs",
-    ".html",
-    ".htm",
-    ".xhtml",
-    ".svg",
-    ".php",
-    ".cmd",
-    ".ps1",
-    ".msi",
+ACTIVE_EXTENSIONS = {".html", ".htm", ".svg", ".js", ".mjs", ".xml", ".xhtml"}
+ACTIVE_MIMES = {
+    "text/html",
+    "image/svg+xml",
+    "text/javascript",
+    "application/javascript",
+    "application/xhtml+xml",
+    "application/xml",
+    "text/xml",
 }
-MIME = {
-    "image/png": ".png",
-    "image/jpeg": ".jpg",
-    "image/gif": ".gif",
-    "image/webp": ".webp",
-    "audio/webm": ".webm",
-    "audio/ogg": ".ogg",
-    "audio/mp4": ".m4a",
-    "audio/wav": ".wav",
-    "audio/mpeg": ".mp3",
-    "application/pdf": ".pdf",
-    "application/zip": ".zip",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
-    "text/plain": ".txt",
-    "text/csv": ".csv",
-    "application/json": ".json",
-}
-TEXT_MIMES = {
-    ".txt": "text/plain",
-    ".csv": "text/csv",
-    ".json": "application/json",
-}
+GENERIC_MIME = "application/octet-stream"
+VOICE_MIMES = {"audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/mpeg"}
 VOICE_MIME_ALIASES = {"video/webm": "audio/webm"}
 
 
@@ -89,84 +62,53 @@ def filename(raw: str | None) -> str:
     return value or "attachment"
 
 
-def _inspect(
-    data: bytes, name: str, requested: str, final: bool = True
-) -> tuple[str, codecs.IncrementalDecoder | None]:
+def classify(data: bytes, name: str, requested: str, content_type: str | None):
+    declared = (content_type or "").partition(";")[0].strip().lower()
     extension = Path(name).suffix.lower()
-    if extension in BLOCKED:
-        raise HTTPException(400, "File type is blocked")
-    mime = None
-    decoder: codecs.IncrementalDecoder | None = None
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        mime = "image/png"
+        raster = "image/png"
     elif data.startswith(b"\xff\xd8\xff"):
-        mime = "image/jpeg"
+        raster = "image/jpeg"
     elif data.startswith((b"GIF87a", b"GIF89a")):
-        mime = "image/gif"
+        raster = "image/gif"
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        mime = "image/webp"
-    elif data.startswith(b"\x1a\x45\xdf\xa3"):
-        mime = "audio/webm"
-    elif data.startswith(b"OggS"):
-        mime = "audio/ogg"
-    elif data[4:8] == b"ftyp":
-        mime = "audio/mp4"
-    elif data[:4] == b"RIFF" and data[8:12] == b"WAVE":
-        mime = "audio/wav"
-    elif data.startswith(b"ID3") or (
-        len(data) >= 2 and data[0] == 0xFF and data[1] & 0xFE in (0xFA, 0xF2, 0xE2)
-    ):
-        mime = "audio/mpeg"
-    elif data.startswith(b"%PDF-"):
-        mime = "application/pdf"
-    elif data.startswith(b"PK\x03\x04"):
-        mime = {
-            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        }.get(extension, "application/zip")
-    elif data and b"\x00" not in data and extension in TEXT_MIMES:
-        candidate = codecs.getincrementaldecoder("utf-8")()
-        try:
-            candidate.decode(data, final=final)
-        except UnicodeDecodeError:
-            candidate = None
-        if candidate is not None:
-            mime = TEXT_MIMES[extension]
-            decoder = candidate
+        raster = "image/webp"
+    else:
+        raster = None
+
+    if requested == "voice":
+        if data.startswith(b"\x1a\x45\xdf\xa3"):
+            audio = "audio/webm"
+        elif data.startswith(b"OggS"):
+            audio = "audio/ogg"
+        elif data[4:8] == b"ftyp":
+            audio = "audio/mp4"
+        elif data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+            audio = "audio/wav"
+        elif data.startswith(b"ID3") or (
+            len(data) >= 2 and data[0] == 0xFF and data[1] & 0xFE in (0xFA, 0xF2, 0xE2)
+        ):
+            audio = "audio/mpeg"
+        else:
+            raise HTTPException(400, "Unsupported or mismatched voice recording")
+        declared = VOICE_MIME_ALIASES.get(declared, declared)
+        if declared in VOICE_MIMES and declared != audio:
+            raise HTTPException(400, "Unsupported or mismatched voice recording")
+        return "voice", audio
+    if requested == "image" and raster and extension not in ACTIVE_EXTENSIONS:
+        return "image", raster
     if (
-        mime is None
-        or mime not in MIME
-        or ((requested == "image") != mime.startswith("image/"))
-        or ((requested == "voice") != mime.startswith("audio/"))
-        or (requested == "file" and (mime.startswith(("image/", "audio/"))))
+        not re.fullmatch(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", declared)
+        or len(declared) > 100
+        or declared == GENERIC_MIME
     ):
-        raise HTTPException(400, "Unsupported or mismatched file type")
-    if requested == "image" and extension not in {
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".webp",
-    }:
-        raise HTTPException(400, "Image extension does not match")
-    if requested == "voice" and extension not in {
-        "",  # A browser-default recorder can omit its MIME type and extension.
-        ".webm",
-        ".mkv",
-        ".ogg",
-        ".mp4",
-        ".m4a",
-        ".wav",
-        ".mp3",
-    }:
-        raise HTTPException(400, "Audio extension does not match")
-    if requested == "file" and extension != MIME[mime]:
-        raise HTTPException(400, "Document extension does not match")
-    return mime, decoder
+        declared = mimetypes.guess_type(name)[0] or GENERIC_MIME
+    return "file", download_mime(name, raster or declared)
 
 
-def kind(data: bytes, name: str, requested: str) -> str:
-    mime, _ = _inspect(data, name, requested, final=True)
+def download_mime(name: str, mime: str) -> str:
+    if Path(name).suffix.lower() in ACTIVE_EXTENSIONS or mime in ACTIVE_MIMES:
+        return GENERIC_MIME
     return mime
 
 
@@ -201,22 +143,27 @@ def target(key: str) -> Path:
     return path
 
 
-async def save(upload: UploadFile, requested: str) -> tuple[str, str, str, int]:
+def s3_key(conversation_id: str, name: str) -> str:
+    # The conversation ID comes from the authorized database row.
+    suffix = Path(name).suffix.lower()
+    extension = suffix if re.fullmatch(r"\.[a-z0-9]{1,16}", suffix) else ""
+    return f"attachments/{conversation_id}/{uuid4()}{extension}"
+
+
+async def save(upload: UploadFile, requested: str) -> tuple[str, str, str, int, str]:
     if requested not in {"image", "file", "voice"}:
         raise HTTPException(400, "Invalid attachment type")
     name = filename(upload.filename)
-    limit = 5 * 1024 * 1024 if requested == "voice" else 10 * 1024 * 1024
+    limit = (
+        MAX_VOICE_BYTES
+        if requested == "voice"
+        else settings.max_file_size_mb * 1024 * 1024
+    )
     first = await upload.read(CHUNK)
     if not first:
         raise HTTPException(400, "Empty attachment")
-    mime, text_decoder = _inspect(first, name, requested, final=False)
-    if requested == "voice":
-        declared = (upload.content_type or "").split(";", 1)[0].strip().lower()
-        declared = VOICE_MIME_ALIASES.get(declared, declared)
-        # Magic bytes determine the stored type, including for generic upload headers.
-        if declared.startswith("audio/") and declared in MIME and declared != mime:
-            raise HTTPException(400, "Unsupported or mismatched file type")
-    key = str(uuid4()) + MIME[mime]
+    actual_type, mime = classify(first, name, requested, upload.content_type)
+    key = str(uuid4())
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = target(key)
     size = 0
@@ -228,29 +175,9 @@ async def save(upload: UploadFile, requested: str) -> tuple[str, str, str, int]:
                 size += len(chunk)
                 if size > limit:
                     raise HTTPException(413, "Attachment exceeds size limit")
-                if text_decoder is not None and chunk is not first:
-                    if b"\x00" in chunk:
-                        raise HTTPException(400, "Unsupported or mismatched file type")
-                    try:
-                        text_decoder.decode(chunk, final=False)
-                    except UnicodeDecodeError as exc:
-                        raise HTTPException(
-                            400, "Unsupported or mismatched file type"
-                        ) from exc
-                output.write(chunk)
+                await run_in_threadpool(output.write, chunk)
                 chunk = await upload.read(CHUNK)
-            if text_decoder is not None:
-                try:
-                    text_decoder.decode(b"", final=True)
-                except UnicodeDecodeError as exc:
-                    raise HTTPException(
-                        400, "Unsupported or mismatched file type"
-                    ) from exc
-            output.flush()
-            os.fsync(output.fileno())
-        if not size:
-            raise HTTPException(400, "Empty attachment")
-        return key, name, mime, size
+        return key, name, mime, size, actual_type
     except BaseException:
         path.unlink(missing_ok=True)
         raise

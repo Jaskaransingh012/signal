@@ -8,7 +8,6 @@ services:
     buildCommand: python -m pip install -r requirements.txt
     startCommand: >-
       mkdir -p /var/data/uploads &&
-      alembic upgrade head &&
       exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1
       --no-proxy-headers --no-access-log --no-server-header --ws-max-size 147456
     healthCheckPath: /health
@@ -23,6 +22,16 @@ services:
         value: production
       - key: DATABASE_URL
         value: sqlite:////var/data/signal.db
+      - key: MEDIA_STORAGE
+        value: s3
+      - key: AWS_S3_BUCKET
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
       - key: UPLOAD_DIR
         value: /var/data/uploads
       - key: SECRET_KEY
@@ -32,8 +41,4 @@ services:
       - key: TRUST_PROXY_HEADERS
         value: "false"
       - key: OTP_PROVIDER
-        value: resend
-      - key: RESEND_API_KEY
-        sync: false
-      - key: EMAIL_FROM
-        sync: false
+        value: demo

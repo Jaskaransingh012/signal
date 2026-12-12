@@ -3,7 +3,7 @@ import secrets
 from datetime import timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -65,32 +65,61 @@ def consume(
         .where(
             OTPChallenge.identifier == identifier,
             OTPChallenge.expires_at > now(),
-            OTPChallenge.consumed.is_(False),
+            or_(OTPChallenge.consumed.is_(False), OTPChallenge.attempts >= 5),
         )
         .values(attempts=OTPChallenge.attempts)
         .returning(OTPChallenge)
     )
     if not row:
-        raise HTTPException(400, "Expired or already used. Request a new code.")
+        db.execute(
+            update(OTPChallenge)
+            .where(
+                OTPChallenge.identifier == identifier, OTPChallenge.expires_at <= now()
+            )
+            .values(consumed=True)
+        )
+        db.commit()
+        raise HTTPException(
+            400,
+            {
+                "code": "OTP_EXPIRED",
+                "message": "Expired or already used. Request a new code.",
+            },
+        )
     if row.attempts >= 5:
         raise HTTPException(
-            429, "Challenge locked. Request a new code.", headers={"Retry-After": "30"}
+            429,
+            {
+                "code": "OTP_MAX_ATTEMPTS",
+                "message": "Challenge locked. Request a new code.",
+                "remaining_attempts": 0,
+            },
+            headers={"Retry-After": "30"},
         )
     valid = hmac.compare_digest(row.otp_hash, proof(f"challenge:{row.id}", value))
     if pin is not None:
         valid = valid and matches(pin_hash, pin)
     if not valid:
         row.attempts += 1
+        row.consumed = row.attempts >= 5
         db.commit()
         if row.attempts >= 5:
             raise HTTPException(
                 429,
-                "Challenge locked. Request a new code.",
+                {
+                    "code": "OTP_MAX_ATTEMPTS",
+                    "message": "Challenge locked. Request a new code.",
+                    "remaining_attempts": 0,
+                },
                 headers={"Retry-After": "30"},
             )
         raise HTTPException(
             400,
-            f"Invalid {'PIN' if pin else 'code'}. {5 - row.attempts} attempts remaining.",
+            {
+                "code": "INVALID_PIN" if pin else "INVALID_OTP",
+                "message": f"Incorrect {'PIN' if pin else 'code'}. Please try again.",
+                "remaining_attempts": 5 - row.attempts,
+            },
         )
     row.consumed = True
     db.flush()

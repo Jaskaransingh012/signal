@@ -3,13 +3,17 @@ import json
 import struct
 import zlib
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
+from botocore.response import StreamingBody
 
 from app.core.config import UPLOAD_DIR, settings
 from app.core.database import SessionLocal
-from app.models import Message, MessageAttachment, MessageAttachmentContent
+from app.models import Message, MessageAttachment, MessageAttachmentContent, now
 from app.routers import messages as message_routes
+from app.services import expiration_worker
+from app.services.storage_service import AWSS3StorageService
 
 from .conftest import auth, ws_url
 from .test_websocket import receive_type
@@ -60,6 +64,101 @@ def chat(client, headers):
         for c in client.get("/api/conversations", headers=headers).json()
         if c["name"] == "Bob Rivera"
     )
+
+
+def test_s3_upload_download_range_and_expiry(client, monkeypatch):
+    class InMemoryS3:
+        def __init__(self):
+            self.objects = {}
+
+        def put_object(self, *, Bucket, Key, Body, ContentType, ServerSideEncryption):
+            assert Bucket == "private-test" and ServerSideEncryption == "AES256"
+            assert Key.startswith("attachments/") and ContentType
+            self.objects[Key] = Body.read()
+
+        def get_object(self, *, Bucket, Key, Range=None):
+            assert Bucket == "private-test"
+            data = self.objects[Key]
+            item = {}
+            if Range:
+                assert Range == "bytes=0-3"
+                item["ContentRange"] = f"bytes 0-3/{len(data)}"
+                data = data[:4]
+            return {
+                **item,
+                "Body": StreamingBody(io.BytesIO(data), len(data)),
+                "ContentLength": len(data),
+            }
+
+        def delete_object(self, *, Bucket, Key):
+            assert Bucket == "private-test"
+            self.objects.pop(Key, None)
+
+    memory = InMemoryS3()
+    storage = AWSS3StorageService("private-test", memory)
+    monkeypatch.setattr(
+        message_routes, "settings", replace(settings, media_storage="s3")
+    )
+    monkeypatch.setattr(message_routes, "get_s3_storage", lambda: storage)
+    monkeypatch.setattr(expiration_worker, "get_s3_storage", lambda: storage)
+    alice, bob, elena = (auth(client, user) for user in ("alice", "bob", "elena"))
+    chat_id = chat(client, alice)["id"]
+    for name in (
+        "file.pdf",
+        "file.zip",
+        "file.customext",
+        "file.svg",
+        "file.html",
+        "file.mp4",
+        "file",
+    ):
+        result = upload(
+            client,
+            alice,
+            chat_id,
+            name,
+            b"arbitrary data",
+            "file",
+            mime="application/octet-stream",
+        )
+        assert result.status_code == 201, result.text
+        attachment = result.json()["attachments"][0]
+        assert attachment["attachment_type"] == "file"
+        response = client.get(attachment["url"], headers=bob)
+        assert response.content == b"arbitrary data"
+        assert response.headers["content-disposition"].startswith("attachment")
+        if name.endswith((".svg", ".html")):
+            assert response.headers["content-type"] == "application/octet-stream"
+            assert response.headers["content-security-policy"] == "default-src 'none'"
+            assert response.headers["x-content-type-options"] == "nosniff"
+    result = upload(client, alice, chat_id, "photo.png", png(), "image")
+    url = result.json()["attachments"][0]["url"]
+    assert (
+        client.get(url, headers=bob).headers["content-disposition"].startswith("inline")
+    )
+    assert client.get(url, headers=elena).status_code == 403
+    webm = b"\x1a\x45\xdf\xa3" + b"browser audio"
+    result = upload(
+        client,
+        alice,
+        chat_id,
+        "note.webm",
+        webm,
+        "voice",
+        mime="audio/webm;codecs=opus",
+        duration_ms="100",
+    )
+    assert result.status_code == 201, result.text
+    note = result.json()
+    attachment = note["attachments"][0]
+    partial = client.get(attachment["url"], headers={**bob, "Range": "bytes=0-3"})
+    assert partial.status_code == 206 and partial.content == webm[:4]
+    assert partial.headers["content-type"] == "audio/webm"
+    with SessionLocal.begin() as db:
+        key = db.get(MessageAttachment, attachment["id"]).storage_key
+        db.get(Message, note["id"]).expires_at = now() - timedelta(seconds=2)
+    assert client.portal.call(expiration_worker.expire_messages) >= 1
+    assert key not in memory.objects
 
 
 def test_database_voice_note_preserves_authorization_and_range(client, monkeypatch):
@@ -252,10 +351,15 @@ def test_spoof_block_size_waveform_and_traversal(client):
         ("index.html", png()),
         ("program.js", png()),
     ]:
-        assert upload(client, alice, identifier, name, body, "image").status_code == 400
+        result = upload(client, alice, identifier, name, body, "image")
+        assert result.status_code == 201
+        attachment = result.json()["attachments"][0]
+        assert attachment["attachment_type"] == "file"
+        download = client.get(attachment["url"], headers=alice)
+        assert download.headers["content-disposition"].startswith("attachment")
     for name, body, kind in [
-        ("huge.png", png() + b"0" * (10 * 1024 * 1024), "image"),
-        ("huge.wav", wav() + b"0" * (5 * 1024 * 1024), "voice"),
+        ("huge.png", png() + b"0" * (25 * 1024 * 1024), "image"),
+        ("huge.wav", wav() + b"0" * (10 * 1024 * 1024), "voice"),
     ]:
         fields = {"duration_ms": "100"} if kind == "voice" else {}
         assert (

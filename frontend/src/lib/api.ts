@@ -51,10 +51,19 @@ async function read<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const wait = response.headers.get("Retry-After");
+    const detail = body?.detail;
     const message =
-      typeof body?.detail === "string" ? body.detail : "Request failed";
+      typeof detail === "string"
+        ? detail
+        : typeof detail?.message === "string"
+          ? detail.message
+          : "Request failed";
     throw new Error(
       message +
+        (typeof detail?.remaining_attempts === "number" &&
+        detail.remaining_attempts > 0
+          ? ` ${detail.remaining_attempts} attempts remaining.`
+          : "") +
         (wait && !message.includes("seconds")
           ? " Try again in " + wait + " seconds."
           : ""),
@@ -177,13 +186,26 @@ export const api = {
       signal: AbortSignal.timeout(120000),
     });
   },
-  demoOtp: (display_name: string, code: string) =>
-    publicRequest<Tokens>("demo-otp", { display_name, code }),
-  otp: (identifier: string) =>
+  requestDemoOtp: (phone_number: string) =>
+    publicRequest<{ requires_profile: boolean }>("demo-otp/request", {
+      phone_number,
+    }),
+  demoOtp: (
+    phone_number: string,
+    display_name: string | undefined,
+    code: string,
+  ) =>
+    publicRequest<LoginResult>("demo-otp", {
+      phone_number,
+      display_name,
+      code,
+    }),
+  otp: (identifier: string, mode?: "login" | "register") =>
     publicRequest<{ expires_in_seconds: number; message: string }>(
       "request-otp",
       {
         identifier,
+        mode,
       },
     ),
   verify: (identifier: string, code: string) =>

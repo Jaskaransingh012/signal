@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, MessageCircle, ShieldCheck } from "lucide-react";
 import { api, type LoginResult } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
@@ -57,33 +57,65 @@ function CodeInput({
   value: string;
   onChange: (code: string) => void;
 }) {
+  const boxes = useRef<(HTMLInputElement | null)[]>([]);
+  function edit(index: number, text: string) {
+    const next = value.padEnd(6, " ").split("");
+    next.splice(index, text.length || 1, ...(text || " "));
+    onChange(next.slice(0, 6).join("").trimEnd());
+  }
   return (
-    <label className="relative grid grid-cols-6 gap-2 rounded-xl focus-within:ring-2 focus-within:ring-blue-200 focus-within:ring-offset-4">
-      <input
-        autoFocus
-        aria-label="Verification code"
-        autoComplete="one-time-code"
-        inputMode="numeric"
-        pattern="[0-9]{6}"
-        required
-        value={value}
-        onChange={(e) => onChange(digits(e.target.value))}
-        onPaste={(e) => {
-          e.preventDefault();
-          onChange(digits(e.clipboardData.getData("text")));
-        }}
-        className="absolute inset-0 z-10 h-full w-full cursor-text opacity-0"
-      />
-      {Array.from({ length: 6 }, (_, i) => (
-        <span
-          key={i}
-          aria-hidden
-          className={`grid h-14 place-items-center rounded-xl border text-2xl font-semibold tabular-nums ${i === value.length ? "border-blue-600 bg-blue-50" : "border-slate-200 bg-slate-50"}`}
-        >
-          {value[i] || ""}
-        </span>
+    <div
+      className="grid grid-cols-6 gap-2"
+      role="group"
+      aria-label="Six-digit code"
+    >
+      {Array.from({ length: 6 }, (_, index) => (
+        <input
+          key={index}
+          ref={(element) => {
+            boxes.current[index] = element;
+          }}
+          autoFocus={index === 0}
+          aria-label={
+            index === 0 ? "Verification code" : `Code digit ${index + 1}`
+          }
+          autoComplete={index === 0 ? "one-time-code" : "off"}
+          inputMode="numeric"
+          value={value[index]?.trim() ?? ""}
+          onFocus={(event) => event.currentTarget.select()}
+          onClick={(event) => event.currentTarget.select()}
+          onChange={(event) => {
+            const input = digits(event.target.value);
+            const offset = input.length === 6 ? 0 : index;
+            edit(offset, input);
+            if (input)
+              boxes.current[Math.min(offset + input.length, 5)]?.focus();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+              event.preventDefault();
+              boxes.current[
+                index + (event.key === "ArrowLeft" ? -1 : 1)
+              ]?.focus();
+            } else if (event.key === "Backspace") {
+              event.preventDefault();
+              const previous =
+                value[index]?.trim() || index === 0 ? index : index - 1;
+              edit(previous, "");
+              boxes.current[previous]?.focus();
+            }
+          }}
+          onPaste={(event) => {
+            event.preventDefault();
+            const input = digits(event.clipboardData.getData("text"));
+            const offset = input.length === 6 ? 0 : index;
+            edit(offset, input);
+            boxes.current[Math.min(offset + input.length, 5)]?.focus();
+          }}
+          className="h-14 w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 text-center text-2xl font-semibold tabular-nums focus:border-blue-600 focus:bg-blue-50 focus:outline-none"
+        />
       ))}
-    </label>
+    </div>
   );
 }
 
@@ -100,11 +132,14 @@ export function AuthScreen() {
     [deadline, setDeadline] = useState(0),
     [clock, setClock] = useState(0),
     [expired, setExpired] = useState(false);
+  const [demoProfile, setDemoProfile] = useState(true);
+  const [phoneMode, setPhoneMode] = useState<
+    "login" | "register" | undefined
+  >();
   const id = identifier.trim().toLowerCase();
+  const demoPhone = id.replace(/[\s()-]/g, "");
   const phoneStep = step === "demo-phone";
-  const valid = phoneStep
-    ? validPhone.test(id.replace(/[\s()-]/g, ""))
-    : validId.test(id);
+  const valid = phoneStep ? validPhone.test(demoPhone) : validId.test(id);
   const remaining = Math.max(0, Math.ceil((deadline - clock) / 1000));
   const cooldown = Math.max(0, remaining - 270);
   useEffect(() => {
@@ -140,11 +175,16 @@ export function AuthScreen() {
     }
   }
   async function send(value: string) {
-    const result = await api.otp(value);
+    const result = await api.otp(value, phoneMode);
     setIdentifier(value);
     setClock(Date.now());
     setDeadline(Date.now() + 1000 * result.expires_in_seconds);
     change("code");
+  }
+  async function sendDemo() {
+    const result = await api.requestDemoOtp(demoPhone);
+    setDemoProfile(result.requires_profile);
+    change("demo");
   }
   function finish(result: LoginResult) {
     if ("requires_pin" in result) {
@@ -163,11 +203,17 @@ export function AuthScreen() {
         case "identifier":
           return send(id);
         case "demo-phone":
-          return change("demo");
+          return sendDemo();
         case "code":
           return finish(await api.verify(id, code));
         case "demo":
-          return finish(await api.demoOtp(name.trim(), code));
+          return finish(
+            await api.demoOtp(
+              demoPhone,
+              demoProfile ? name.trim() : undefined,
+              code,
+            ),
+          );
         case "pin":
           return finish(await api.verifyPin(token, pin));
         case "profile":
@@ -182,8 +228,9 @@ export function AuthScreen() {
   const blocked =
     busy ||
     ((step === "identifier" || phoneStep) && !valid) ||
-    (step === "code" && (!remaining || code.length !== 6)) ||
-    (step === "demo" && (!name.trim() || code.length !== 6)) ||
+    (step === "code" && (!remaining || !/^\d{6}$/.test(code))) ||
+    (step === "demo" &&
+      ((demoProfile && !name.trim()) || !/^\d{6}$/.test(code))) ||
     (step === "profile" && !name.trim()) ||
     ((step === "pin" || (step === "profile" && pin !== "")) && pin.length < 4);
   return (
@@ -234,7 +281,10 @@ export function AuthScreen() {
                 autoCapitalize="none"
                 spellCheck={false}
                 value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
+                onChange={(e) => {
+                  setIdentifier(e.target.value);
+                  setError("");
+                }}
                 aria-invalid={!!id && !valid}
                 placeholder={
                   phoneStep ? "+91 98765 43210" : "Phone number or email"
@@ -246,10 +296,39 @@ export function AuthScreen() {
                 className={`mt-2 block text-xs font-normal ${id && !valid ? "text-red-700" : "text-slate-500"}`}
               >
                 {phoneStep
-                  ? "Include the country code."
+                  ? "Include the country code. Other users can find your demo profile by this number."
                   : "Use an international phone number or an email address."}
               </span>
             </label>
+            {error && (
+              <p role="alert" className="text-sm text-red-700">
+                {error}
+              </p>
+            )}
+            {step === "identifier" && (
+              <div className="flex gap-4 text-sm text-blue-700">
+                <button
+                  type="button"
+                  aria-pressed={phoneMode === "login"}
+                  onClick={() => {
+                    setPhoneMode("login");
+                    setError("");
+                  }}
+                >
+                  Sign in instead
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={phoneMode === "register"}
+                  onClick={() => {
+                    setPhoneMode("register");
+                    setError("");
+                  }}
+                >
+                  Register a new account
+                </button>
+              </div>
+            )}
           </>
         )}
         {step === "code" && (
@@ -275,7 +354,7 @@ export function AuthScreen() {
             </div>
           </>
         )}
-        {(step === "profile" || step === "demo") && (
+        {(step === "profile" || (step === "demo" && demoProfile)) && (
           <label className="block text-sm">
             Display name
             <input
@@ -291,10 +370,17 @@ export function AuthScreen() {
         {step === "demo" && (
           <>
             <p className="text-sm text-slate-600">
-              Enter the demo code <strong>123456</strong> to create your
-              profile. The code is shown here for the demo.
+              Enter the demo code <strong>123456</strong>.
             </p>
             <CodeInput value={code} onChange={setCode} />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => run(sendDemo)}
+              className="text-xs font-semibold text-blue-700"
+            >
+              Resend code
+            </button>
           </>
         )}
         {step === "profile" && (
@@ -372,7 +458,7 @@ export function AuthScreen() {
             </label>
           </>
         )}
-        {error && (
+        {error && step !== "identifier" && !phoneStep && (
           <p role="alert" className="text-sm text-red-700">
             {error}
           </p>

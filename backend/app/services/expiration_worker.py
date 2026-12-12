@@ -2,6 +2,7 @@ import asyncio
 import logging
 from pathlib import Path
 
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -9,6 +10,7 @@ from app.core.config import UPLOAD_DIR
 from app.core.database import SessionLocal
 from app.models import Message, MessageAttachment, now
 from app.services.message_state import conversation_users
+from app.services.storage_service import get_s3_storage
 from app.services.ws_manager import manager
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,9 @@ async def expire_messages() -> int:
         for message_id, chat_id in rows:
             try:
                 for key in attachments.get(message_id, ()):
+                    if key.startswith("attachments/"):
+                        await get_s3_storage().delete_file(key)
+                        continue
                     if not key or Path(key).name != key or key in (".", ".."):
                         logger.error(
                             "Invalid storage key for expired message %s", message_id
@@ -42,7 +47,7 @@ async def expire_messages() -> int:
                         continue
                     # Unlink the upload entry itself, without following symlink targets.
                     (UPLOAD_DIR / key).unlink(missing_ok=True)
-            except OSError:
+            except (OSError, BotoCoreError, ClientError):
                 logger.exception(
                     "Could not remove attachment for expired message %s", message_id
                 )

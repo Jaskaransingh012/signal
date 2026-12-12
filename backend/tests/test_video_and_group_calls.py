@@ -289,6 +289,9 @@ def test_video_schema_upgrade_preserves_existing_participants(tmp_path, startup_
         connection.exec_driver_sql(
             "ALTER TABLE users ADD COLUMN verified_email VARCHAR(100)"
         )
+        connection.exec_driver_sql(
+            "ALTER TABLE users ADD COLUMN demo_phone_number VARCHAR(16)"
+        )
     with Session(engine) as db:
         seed(db)
     with Session(engine) as db, db.begin():

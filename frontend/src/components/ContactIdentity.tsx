@@ -25,8 +25,9 @@ export function ContactIdentity({
           {user.display_name}
         </span>
         <span className="block truncate text-xs text-[#666]">
-          @{user.username}
-          {user.phone_number && ` · ${formatContactPhone(user.phone_number)}`}
+          {user.demo_phone_number
+            ? formatContactPhone(user.demo_phone_number)
+            : `@${user.username}${user.phone_number ? ` · ${formatContactPhone(user.phone_number)}` : ""}`}
         </span>
       </span>
     </span>

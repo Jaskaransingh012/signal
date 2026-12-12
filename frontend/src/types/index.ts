@@ -12,6 +12,7 @@ export type User = {
   last_seen: string | null;
   role?: GroupRole;
   phone_number?: string | null;
+  demo_phone_number?: string | null;
   nickname?: string | null;
   is_contact?: boolean;
 };

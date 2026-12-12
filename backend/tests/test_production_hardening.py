@@ -63,20 +63,15 @@ def test_invalid_production_configs_abort(production_env, override, error):
 
 
 def test_production_lifespan_docs_and_readiness(production_env):
-    subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
-        env=production_env,
-        check=True,
-        timeout=15,
-    )
     source = """
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
-from app.core.database import SessionLocal
+from sqlalchemy import func, inspect, select
+from app.core.database import SessionLocal, engine
 from app.main import app
 from app.models import User
 
 with TestClient(app) as client, SessionLocal() as db:
+    assert {'users', 'message_attachments', 'alembic_version'} <= set(inspect(engine).get_table_names())
     assert db.scalar(select(func.count()).select_from(User)) == 0
     for path in ('/docs', '/openapi.json', '/redoc'):
         assert client.get(path).status_code == 404
@@ -85,6 +80,8 @@ with TestClient(app) as client, SessionLocal() as db:
     assert response.json() == {'status': 'ok', 'db': 'ok', 'storage': 'ok'}
     assert response.headers['strict-transport-security'] == 'max-age=31536000; includeSubDomains'
     assert response.headers['permissions-policy'] == 'camera=(self), microphone=(self), geolocation=()'
+with TestClient(app) as client:
+    assert client.get('/health').status_code == 200
 """
     subprocess.run(
         [sys.executable, "-c", source], env=production_env, check=True, timeout=15

@@ -15,7 +15,11 @@ from app.services.ws_manager import manager
 
 
 def private_user(user: User):
-    return {**user_dict(user), "pin_enabled": bool(user.pin_hash)}
+    return {
+        **user_dict(user),
+        "pin_enabled": bool(user.pin_hash),
+        "demo_phone_number": user.demo_phone_number,
+    }
 
 
 def lock_user(db: Session, user_id: str):

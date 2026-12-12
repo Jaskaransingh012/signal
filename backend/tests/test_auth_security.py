@@ -29,29 +29,87 @@ def test_demo_otp_creates_fresh_profiles_without_verified_identities(
     client, monkeypatch
 ):
     path = ROOT + "demo-otp"
-    signup = {"display_name": "Demo Visitor", "code": "123456"}
+    signup = {
+        "display_name": "Demo Visitor",
+        "code": "123456",
+        "phone_number": "+12025550119",
+    }
     assert client.post(path, json=signup).status_code == 404
     monkeypatch.setattr(
         auth_router, "settings", replace(auth_router.settings, otp_provider="demo")
     )
-    assert client.post(path, json={**signup, "code": "654321"}).status_code == 400
+
+    def begin(number):
+        return client.post(path + "/request", json={"phone_number": number})
+
+    assert begin(signup["phone_number"]).json() == {"requires_profile": True}
+    wrong = client.post(path, json={**signup, "code": "654321"})
+    assert wrong.status_code == 400
+    assert wrong.json()["detail"]["remaining_attempts"] == 4
     assert (
         client.post(path, json={**signup, "identifier": "+12025550119"}).status_code
         == 422
     )
-    created = [client.post(path, json=signup) for _ in range(2)]
+    first = client.post(path, json=signup)
+    duplicate = begin(signup["phone_number"])
+    assert duplicate.status_code == 409
+    assert "access_token" not in duplicate.json()
+    assert begin(login_identifier("alice")).status_code == 409
+    second_number = "+12025550118"
+    assert begin(second_number).json() == {"requires_profile": True}
+    created = [first, client.post(path, json={**signup, "phone_number": second_number})]
     assert all(response.status_code == 201 for response in created)
     sessions = [response.json() for response in created]
     assert sessions[0]["user"]["id"] != sessions[1]["user"]["id"]
     with SessionLocal() as db:
-        for session in sessions:
+        for session, number in zip(
+            sessions, (signup["phone_number"], second_number), strict=True
+        ):
             user = db.get(User, session["user"]["id"])
             assert (user.auth_kind, user.phone_number, user.verified_email) == (
                 "demo",
                 None,
                 None,
             )
+            assert user.demo_phone_number == number
             assert client.get(ROOT + "me", headers=bearer(session)).status_code == 200
+    headers = bearer(sessions[0])
+    for query in ("+1 (202) 555-0118", "Demo Visitor"):
+        hits = client.get(
+            "/api/users/search", params={"q": query}, headers=headers
+        ).json()
+        assert [hit["id"] for hit in hits] == [sessions[1]["user"]["id"]]
+        assert hits[0]["demo_phone_number"] == second_number
+        assert hits[0]["phone_number"] is None
+    monkeypatch.setattr(auth_router, "local_demo_login", lambda request: True)
+    assert begin(signup["phone_number"]).json() == {"requires_profile": False}
+    returning = client.post(
+        path, json={"phone_number": signup["phone_number"], "code": "123456"}
+    )
+    assert returning.status_code == 200
+    assert returning.json()["user"]["id"] == sessions[0]["user"]["id"]
+
+
+def test_request_otp_checks_account_before_issuing_a_challenge(client):
+    path = ROOT + "request-otp"
+    for data, status, code in (
+        (
+            {"identifier": "+1 555 0101", "mode": "register"},
+            409,
+            "PHONE_ALREADY_EXISTS",
+        ),
+        (
+            {"identifier": "+12025550144", "mode": "register", "username": " @alice "},
+            409,
+            "USERNAME_ALREADY_EXISTS",
+        ),
+        ({"identifier": "+12025550144", "mode": "login"}, 404, "ACCOUNT_NOT_FOUND"),
+    ):
+        response = client.post(path, json=data)
+        assert response.status_code == status, response.text
+        assert response.json()["detail"]["code"] == code
+    with SessionLocal() as db:
+        assert db.scalar(select(OTPChallenge)) is None
 
 
 def request_code(client, identifier="alice"):

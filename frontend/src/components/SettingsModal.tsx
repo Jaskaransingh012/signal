@@ -4,6 +4,7 @@ import { Keyboard, Monitor, ShieldCheck } from "lucide-react";
 import { api, type Device } from "@/lib/api";
 import type { User } from "@/types";
 import { Modal } from "./Modal";
+import { formatContactPhone } from "./ContactIdentity";
 
 const tabs = ["Profile", "Privacy", "Active Sessions"] as const;
 const field =
@@ -119,7 +120,11 @@ export function SettingsModal({
       <div className="max-h-[56vh] space-y-4 overflow-y-auto px-1 py-1">
         {tab === "Profile" && (
           <>
-            <p className="text-sm text-slate-500">@{user.username}</p>
+            <p className="text-sm text-slate-500">
+              {user.demo_phone_number
+                ? formatContactPhone(user.demo_phone_number)
+                : `@${user.username}`}
+            </p>
             <label className="block text-sm">
               Display name
               <input
