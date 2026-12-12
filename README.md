@@ -120,7 +120,6 @@ alembic check
 - Keep one worker and one backend instance while WebSocket routing and rate limits are in memory.
 - Set the Render health path to `/health`. Confirm the database and storage both report `ok`. Check `/docs`, `/redoc`, and `/openapi.json` return 404.
 - Run Uvicorn with `--no-proxy-headers`. Before enabling forwarding in the app, confirm the immediate peers form a trusted boundary and send a forged header during staging to verify attribution rejects it. The app walks the chain right to left and stops at the first untrusted hop. [Render ingress guidance](https://render.com/articles/how-to-proxy-analytics-through-your-own-domain)
-- Use `frontend/` as the Vercel root and the Next.js preset. Set the public API origin before `npm run build`. Keep all provider, signing, and relay secrets on Render. Rotate any relay credentials previously bundled in the browser.
 - Verify phone or email onboarding, a two-device conversation over HTTPS/WSS, and a TURN-relayed call across different networks. Test a restore of both the database and uploads before go-live.
 
 ## Code map
@@ -166,7 +165,13 @@ npm test
 
 For installed Chrome use `CHROME_CHANNEL=chrome npm test`. Browser tests use loopback origins, a temporary SQLite database, and a test-only OTP inbox. [CI](.github/workflows/checks.yml) checks fresh SQLite startup, production-mode authentication, and migration metadata against a disposable database.
 
-## AWS EC2 backend and Amplify frontend
+## GitHub CI and Vercel production
+
+[GitHub Checks](.github/workflows/checks.yml) runs backend and frontend checks for pull requests targeting `main` and pushes to `main`. The linked Vercel project builds and deploys `main` using the repository-root [vercel.json](vercel.json), which defines both the Next.js frontend and FastAPI backend. Keep production database, provider, and S3 credentials in Vercel.
+
+[Vercel production smoke checks](.github/workflows/ci-cd.yml) checks the public frontend, `/health`, and `/ready` after a successful production deployment from `main`. The same workflow can be run manually from GitHub Actions.
+
+## Manual AWS EC2 backend and Amplify frontend setup
 
 In the EC2 checkout, set `API_DOMAIN` in the root `.env` to the public API hostname, such as `api.example.com` or `203-0-113-10.sslip.io`. Point the hostname at EC2 and allow inbound TCP ports 80 and 443 for Caddy. Set `NEXT_PUBLIC_API_URL=https://<API_DOMAIN>` in Amplify before building from `frontend/`.
 
@@ -180,8 +185,6 @@ curl -fsS "https://<API_DOMAIN>/health"
 ```
 
 The explicit `-f docker-compose.yml` selects the EC2 stack. Keep the same Compose project name across deploys to reuse the database, uploads, and certificate volumes.
-
-The optional [AWS workflow](.github/workflows/ci-cd.yml) expects the EC2 checkout at `~/signal-messenger-clone` on `main`, with permission to fetch GitHub and run Docker. Configure GitHub Actions secrets `EC2_HOST` (EC2 host), `EC2_USER` (SSH user), `EC2_SSH_KEY` (private key for that user), and `API_HEALTH_URL` (full HTTPS URL ending in `/health`). Set the repository variable `ENABLE_EC2_DEPLOY=true` to deploy main after both CI jobs pass.
 
 
 

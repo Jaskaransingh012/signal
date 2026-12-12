@@ -15,9 +15,14 @@ LEGACY_REVISION = "6fc64c11b828"
 
 def legacy_schema_matches(connection):
     inspector = inspect(connection)
-    if set(inspector.get_table_names()) - {"alembic_version"} != set(Base.metadata.tables):
+    if set(inspector.get_table_names()) - {"alembic_version"} != set(
+        Base.metadata.tables
+    ):
         return False
-    if any(column["name"] == "demo_phone_number" for column in inspector.get_columns("users")):
+    if any(
+        column["name"] == "demo_phone_number"
+        for column in inspector.get_columns("users")
+    ):
         return False
 
     def include_object(obj, name, type_, reflected, compare_to):

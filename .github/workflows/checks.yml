@@ -1,5 +1,9 @@
 name: Checks
-on: [push, pull_request]
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -46,4 +50,3 @@ jobs:
           npm run lint
           npx playwright install --with-deps chromium
           npm test
-      - run: docker build backend
