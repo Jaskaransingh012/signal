@@ -8,10 +8,8 @@ import type {
   User,
 } from "@/types";
 import { useAuthStore, savedSession, type Tokens } from "@/store/useAuthStore";
-export const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL ||
-  (process.env.NODE_ENV === "development" ? "http://localhost:8000" : "")
-).replace(/\/$/, "");
+import { API_URL } from "./env";
+export { API_URL } from "./env";
 export type Device = {
   id: string;
   user_agent: string;
@@ -20,10 +18,6 @@ export type Device = {
   last_used_at: string;
   current: boolean;
 };
-export type Demo = Pick<
-  User,
-  "username" | "display_name" | "avatar_color" | "avatar_initials"
->;
 export type LoginResult =
   | Tokens
   | { requires_pin: true; pin_challenge_token: string }
@@ -149,6 +143,10 @@ export async function mediaBlob(path: string): Promise<Blob> {
   return new Blob([buf], { type: mimeType });
 }
 export const api = {
+  iceServers: () =>
+    request<{ iceServers: RTCIceServer[] }>("/api/calls/ice-servers", {
+      signal: AbortSignal.timeout(4000),
+    }),
   calls: () => request<CallHistoryItem[]>("/api/calls"),
   activeCall: (conversationId: string, signal?: AbortSignal) =>
     request<{ active_call: ActiveGroupCall | null }>(
@@ -179,11 +177,13 @@ export const api = {
       signal: AbortSignal.timeout(120000),
     });
   },
-  demos: () => publicRequest<Demo[]>("demo-users"),
   otp: (identifier: string) =>
-    publicRequest<{ expires_in: number; mock_otp?: string }>("request-otp", {
-      identifier,
-    }),
+    publicRequest<{ expires_in_seconds: number; message: string }>(
+      "request-otp",
+      {
+        identifier,
+      },
+    ),
   verify: (identifier: string, code: string) =>
     publicRequest<LoginResult>("verify-otp", { identifier, code }),
   password: (register: boolean, data: FormData) =>

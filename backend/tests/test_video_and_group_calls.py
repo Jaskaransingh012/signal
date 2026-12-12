@@ -177,6 +177,7 @@ def test_seventh_video_participant_rejected(client):
                 username=name,
                 display_name=name,
                 auth_kind="seed",
+                verified_email=f"{name}@example.test",
                 password_hash="!",
                 avatar_initials="E",
             )
@@ -184,7 +185,14 @@ def test_seventh_video_participant_rejected(client):
         )
     users = [
         auth(client, name)
-        for name in ("alice", "bob", "maya", "david", "elena", *extra)
+        for name in (
+            "alice",
+            "bob",
+            "maya",
+            "david",
+            "elena",
+            *(f"{name}@example.test" for name in extra),
+        )
     ]
     response = client.post(
         "/api/conversations/group",
@@ -277,6 +285,10 @@ def test_video_schema_upgrade_preserves_existing_participants(tmp_path, startup_
     migrate("e4c2b5a18d32")
     # The fixture seeds with the current message models while exercising the older call schema.
     ensure_sqlite_message_schema(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "ALTER TABLE users ADD COLUMN verified_email VARCHAR(100)"
+        )
     with Session(engine) as db:
         seed(db)
     with Session(engine) as db, db.begin():

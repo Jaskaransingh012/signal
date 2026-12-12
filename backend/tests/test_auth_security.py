@@ -17,17 +17,22 @@ from app.core.security import digest
 from app.models import OTPChallenge, RefreshSession, User, WebSocketTicket, now
 from app.services import challenges
 
-from .conftest import auth, bearer, login, ws_url
+from .conftest import auth, bearer, login, login_identifier, ws_url
 from .test_websocket import receive_type
 
 ROOT = "/api/auth/"
 
 
 def request_code(client, identifier="alice"):
-    return client.post(ROOT + "request-otp", json={"identifier": identifier})
+    return client.post(
+        ROOT + "request-otp", json={"identifier": login_identifier(identifier)}
+    )
 
 
-def verify(client, identifier="alice", code="123456", **kwargs):
+def verify(client, identifier="alice", code=None, **kwargs):
+    identifier = login_identifier(identifier)
+    if code is None:
+        code = client.otp_inbox.codes.get(identifier.strip().lower(), "000000")
     return client.post(
         ROOT + "verify-otp", json={"identifier": identifier, "code": code, **kwargs}
     )
@@ -43,13 +48,16 @@ def me(client, tokens):
     return client.get(ROOT + "me", headers=bearer(tokens))
 
 
-def test_demo_otp_normalization_and_hashing(client):
-    result = request_code(client, "  ALICE  ")
-    assert result.json() == {"mock_otp": "123456", "expires_in": 300}
+def test_otp_normalization_and_hashing(client):
+    result = request_code(client, "  +15550101  ")
+    assert result.json() == {
+        "message": "Verification code sent",
+        "expires_in_seconds": 300,
+    }
     with SessionLocal() as db:
         challenge = db.scalar(select(OTPChallenge))
-        assert challenge.identifier == "alice" and len(challenge.otp_hash) == 64
-        assert challenge.otp_hash != digest("123456")
+        assert challenge.identifier == "+15550101" and len(challenge.otp_hash) == 64
+        assert challenge.otp_hash != digest(client.otp_inbox.codes["+15550101"])
         assert 295 < (challenge.expires_at - now()).total_seconds() <= 300
     tokens = verify(client).json()
     assert me(client, tokens).json()["username"] == "alice"
@@ -73,7 +81,7 @@ def test_demo_otp_normalization_and_hashing(client):
         "1234567890123456789012345678901",
         "+123",
         "+0123456789",
-        "a@b.com",
+        "a@b",
     ],
 )
 def test_malformed_identifier(client, identifier):
@@ -91,7 +99,8 @@ def test_expiry_replacement_and_lockout(client):
     with SessionLocal() as db:
         assert db.get(OTPChallenge, old) is None
     for n in range(5):
-        result = verify(client, code="999999")
+        code = client.otp_inbox.codes["+15550101"]
+        result = verify(client, code="000000" if code != "000000" else "000001")
         assert result.status_code == (429 if n == 4 else 400)
     assert verify(client).status_code == 429
     with SessionLocal() as db:
@@ -102,23 +111,25 @@ def test_expiry_replacement_and_lockout(client):
 
 def test_random_delivery_replaces_old_code(client, monkeypatch):
     delivered = []
-    monkeypatch.setattr(challenges, "DEMO_MODE", False)
-    monkeypatch.setattr(
-        challenges, "deliver", lambda identifier, code: delivered.append(code)
-    )
     codes = iter([19, 825900])
     monkeypatch.setattr(challenges.secrets, "randbelow", lambda upper: next(codes))
     for _ in range(2):
         result = request_code(client, "+14155550123")
-        assert result.json() == {"expires_in": 300}
+        assert result.json() == {
+            "message": "Verification code sent",
+            "expires_in_seconds": 300,
+        }
+        delivered.append(client.otp_inbox.codes["+14155550123"])
     assert delivered == ["000019", "825900"]
     assert verify(client, "+14155550123", delivered[0]).status_code == 400
     assert verify(client, "+14155550123", delivered[1]).json()["requires_profile"]
 
 
 def test_delivery_unavailable_invalidates_challenge(client, monkeypatch):
-    monkeypatch.setattr(challenges, "DEMO_MODE", False)
-    monkeypatch.setattr(challenges, "OTP_DELIVERY_URL", "")
+    def unavailable(identifier, code):
+        raise OSError("Provider unavailable")
+
+    monkeypatch.setattr(client.otp_inbox, "send", unavailable)
     assert request_code(client).status_code == 503
     assert verify(client).status_code == 400
 
@@ -142,27 +153,32 @@ def test_profile_scoped_single_use(client):
     assert verify(client, identifier).json()["requires_pin"]
 
 
-def test_fixed_code_cannot_open_password_accounts(client):
+def test_otp_cannot_open_password_accounts(client):
     data = {
         "username": "legacy",
         "password": "a private long passphrase",
         "display_name": "Legacy",
     }
-    assert client.post(ROOT + "register", json=data).status_code == 201
-    request_code(client, "legacy")
-    assert verify(client, "legacy").status_code == 400
+    registered = client.post(ROOT + "register", json=data)
+    assert registered.status_code == 201
+    with SessionLocal.begin() as db:
+        db.get(
+            User, registered.json()["user"]["id"]
+        ).verified_email = "legacy@example.test"
+    request_code(client, "legacy@example.test")
+    assert verify(client, "legacy@example.test").status_code == 400
     assert client.post(ROOT + "login", json=data).status_code == 200
 
 
 def test_rate_limits_scope_and_headers(client):
     for _ in range(5):
         assert request_code(client).status_code == 200
-    blocked = request_code(client, " Alice ")
+    blocked = request_code(client, " +15550101 ")
     assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) > 0
     assert request_code(client, "bob").status_code == 200
     for _ in range(10):
-        assert verify(client, "unknown").status_code == 400
-    assert verify(client, "unknown").status_code == 429
+        assert verify(client, "unknown@example.test").status_code == 400
+    assert verify(client, "unknown@example.test").status_code == 429
     for _ in range(20):
         assert rotate(client, {"refresh_token": "invalid"}).status_code == 401
     assert rotate(client, {"refresh_token": "invalid"}).status_code == 429

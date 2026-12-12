@@ -44,6 +44,9 @@ class User(Base):
     phone_number: Mapped[str | None] = mapped_column(
         String(16), index=True, unique=True
     )
+    verified_email: Mapped[str | None] = mapped_column(
+        String(100), index=True, unique=True
+    )
     auth_kind: Mapped[str] = mapped_column(
         String(10), default="password", server_default="password"
     )

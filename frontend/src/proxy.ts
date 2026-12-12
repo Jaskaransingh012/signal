@@ -1,20 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { API_URL, socketUrl } from "@/lib/env";
 
 export function proxy(request: NextRequest) {
   if (process.env.NODE_ENV === "development") return NextResponse.next();
   const nonce = crypto.randomUUID().replaceAll("-", "");
-  const api = new URL(
-    process.env.NEXT_PUBLIC_API_URL || request.nextUrl.origin,
-  );
-  const socket = new URL(api.origin);
-  socket.protocol = api.protocol === "https:" ? "wss:" : "ws:";
   const policy = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "media-src 'self' blob:",
-    `connect-src 'self' ${api.origin} ${socket.origin}`,
+    `connect-src 'self' ${API_URL} ${socketUrl().origin}`,
     "base-uri 'none'",
     "object-src 'none'",
     "frame-ancestors 'none'",

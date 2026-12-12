@@ -2,10 +2,10 @@ from .conftest import auth
 
 
 def test_auth(client):
-    assert len(client.get("/api/auth/demo-users").json()) == 5
+    assert client.get("/api/auth/demo-users").status_code == 404
     assert (
         client.post(
-            "/api/auth/verify-otp", json={"identifier": "alice", "code": "123456"}
+            "/api/auth/verify-otp", json={"identifier": "+15550101", "code": "000000"}
         ).status_code
         == 400
     )

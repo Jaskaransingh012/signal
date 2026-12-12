@@ -34,6 +34,7 @@ type MeshPeer = {
   settingRemote: boolean;
 };
 type MeshSession = {
+  iceServers?: RTCIceServer[];
   requestId: string;
   conversationId: string;
   callType: CallType;
@@ -216,6 +217,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       pendingSignals: [],
     };
     session.current = call;
+    const ice = callIceServers();
     patch({
       groupSession: {
         conversationId,
@@ -271,6 +273,8 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       }
       return;
     }
+    call.iceServers = await ice;
+    if (session.current !== call) return;
     const sent = send({
       type: call.unified
         ? room
@@ -363,7 +367,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
 
   function connectPeer(call: MeshSession, peer: MeshPeer) {
     if (peer.pc) return peer.pc;
-    const pc = new RTCPeerConnection({ iceServers: callIceServers() });
+    const pc = new RTCPeerConnection({ iceServers: call.iceServers });
     const user = peer.participant.user_id;
     const isCurrent = () =>
       session.current === call && call.peers.get(user) === peer;

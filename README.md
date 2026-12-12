@@ -2,11 +2,11 @@
 
 A desktop-style messenger built with Next.js, React, Zustand, FastAPI, SQLAlchemy and Alembic. It supports direct and group chats, contacts, typing indicators, presence and receipts.
 
-**Demo mode is on by default.** The public code `123456` is for evaluation only. Anyone who knows an unlocked demo identifier can access that account. Use a separate database for real users. This application stores server-readable messages and does not implement Signal Protocol or end-to-end encryption. New group members can read earlier messages.
+The server stores readable message content. HTTPS protects the API transport and WebRTC encrypts call media with DTLS-SRTP. The app does not implement Signal Protocol end-to-end message encryption. New group members can read earlier messages.
 
 ## Run locally
 
-Use Python 3.12, SQLite 3.35 or later and Node.js 24 or later. In one terminal run
+Use Python 3.12, SQLite 3.35 or later, and Node.js 24. Copy `backend/.env.example` to `backend/.env`, then set a stable signing key using `openssl rand -hex 32`.
 
 ```sh
 cd backend
@@ -17,33 +17,15 @@ alembic upgrade head
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --ws-max-size 147456 --reload
 ```
 
-In another terminal run
-
 ```sh
 cd frontend
 npm ci
 npm run dev
 ```
 
-1. Open [localhost](http://localhost:3000) in two separate browser profiles. Tabs in one profile share a device session.
-2. Expand **Quick Demo Accounts**. Select Alice Chen in one profile and Bob Rivera in the other. Enter or paste **123456** in each, then select **Verify code**. Their direct chat is already available.
-3. For a fresh account, enter an unused username or phone number. Verify the code and choose a display name, color and optional PIN. Add contacts by phone number or username. Password accounts can still use **Use a password instead**.
-4. Use **Settings → Privacy** to set, change or remove the PIN. A PIN on a shared demo account affects other evaluators. Prefer a new account for PIN tests. **Settings → Active Sessions** shows devices and supports individual or global sign-out.
+Open [the local frontend](http://127.0.0.1:3000) and use **Use a password instead → Create a password account**. To exercise phone or email verification locally, configure a real provider or run the browser test suite, which uses an isolated inbox. The local console provider emits delivery events without recording or displaying codes. `python -m app.core.seed` explicitly adds sample content to disposable data.
 
-The backend reads [backend/.env](backend/.env.example) with shell variables taking precedence. The development web client defaults to http://localhost:8000. For a different API set NEXT_PUBLIC_API_URL in frontend/.env.local before starting Next.js.
-
-### Database upgrades and fresh local databases
-
-Run `alembic upgrade head` from backend before starting the API. Migration `0cd5e0fd0793` preserves existing users, password hashes, chats and messages, adds auth fields and tables, and retires login_sessions. Old cookies stop working. Sign in again using the original password. Fixed codes cannot sign into password accounts. The seed runs in demo mode only and creates the five evaluation accounts and 26 sample messages in a single transaction. It skips an already seeded database and chooses a different demo username if a password user owns the name.
-
-For an unversioned legacy signal.db, keep a backup and use a fresh database. An unverified legacy identity cannot safely be assigned to a new account by name. To start a clean evaluation without deleting existing files, run the following in backend with the virtual environment active.
-
-```sh
-export DATABASE_URL="sqlite:///./evaluation-$(date +%s).db"
-export DEMO_MODE=true
-alembic upgrade head
-uvicorn app.main:app --port 8000 --ws-max-size 147456
-```
+Run `alembic upgrade head` on versioned databases before starting the API. Back up existing data before migration. For an unversioned database, work on a copy and establish its schema version before migration. Never point new registration at unverified legacy identities.
 
 ## Authentication & Security Architecture
 
@@ -51,9 +33,8 @@ All HTTP paths in this section are relative to `/api/auth`. The browser sends JS
 
 ### Account verification
 
-- `GET /demo-users` lists only seeded profiles in demo mode. In real mode the list is empty.
-- `POST /request-otp` accepts `identifier`. After trimming and lowercasing, usernames allow 3–30 ASCII letters, digits or underscores. Phone numbers start with + and have 8–15 digits with no leading zero. A new challenge replaces the previous one. Each row stores an HMAC-SHA256 proof bound to the mode and random challenge ID. Codes expire after five minutes. The UI offers resend after 30 seconds.
-- Demo responses include `mock_otp`. With DEMO_MODE=false, the backend generates six digits with secrets.randbelow, including leading zeroes. It calls the configured delivery service over HTTPS with a Bearer credential and a JSON body containing `identifier` and `code`. The provider must deliver to the verified owner of the identifier, including a trusted username-to-destination mapping for username logins. An absent or failing provider invalidates the challenge and returns 503. No SMS provider is bundled.
+- `POST /request-otp` takes an international phone number or email address accepted by the configured provider. It generates a random six-digit code and stores a challenge-bound HMAC-SHA256 proof for five minutes. A new request replaces the previous challenge.
+- Successful requests return `{ "message": "Verification code sent", "expires_in_seconds": 300 }` for both existing and new identities. A provider failure expires that challenge. Users can complete a new profile only after confirming control of the address.
 - `POST /verify-otp` accepts `identifier` and `code`. Verification uses constant-time comparison under a database write lock. A successful challenge is consumed once. Five incorrect attempts lock it. Expired and consumed codes return 400. A locked challenge returns 429. New users may submit display_name, avatar_color and an optional pin with verification, or redeem a short-lived profile_token at `POST /complete-profile`.
 - `POST /register` and `POST /login` retain password accounts. Passwords and 4–6 digit PINs use salted Argon2id through argon2-cffi. For accounts with Registration Lock, valid primary credentials issue a five-minute PIN-only JWT. `POST /verify-pin` takes pin_challenge_token and pin. Its stored proof is single-use with a five-attempt cap. Neither PIN nor profile tokens authorize API calls. A PIN has limited entropy and serves as an additional online check. There is no PIN recovery.
 - Authenticated `POST /pin` accepts pin and, for changes, current_pin. `DELETE /pin` requires current_pin. Hashes are excluded from user responses. `GET /me` and `PATCH /me` return the user's profile and pin_enabled flag.
@@ -72,13 +53,13 @@ The Zustand store keeps the access JWT in memory. Only the rotating refresh cred
 
 **Browser storage tradeoff** — This works across vercel.app and onrender.com without third-party cookies. Same-origin JavaScript can read the refresh token. Production pages use a per-request script nonce and restrict connections to the configured API and socket origins. Keep dependencies patched, review any third-party scripts and avoid untrusted HTML. Browsers without Web Locks can still race across tabs.
 
-`POST /ws-ticket` returns a random ticket tied to the account and device family. The client requests a new ticket for each connection and reconnect. The only allowed socket URL is `/ws?ticket=…`. The server atomically consumes its digest within 30 seconds before accepting the socket. Invalid, expired or repeated tickets are denied with code 1008 at the ASGI layer. Browsers may report a failed HTTP upgrade instead of that code. The server rechecks session state on events and idle intervals. Uvicorn logs redact socket query strings. Configure external proxies and monitoring to redact them too.
+`POST /ws-ticket` returns a one-use ticket bound to the device session. Production connects to `/ws` with `signal` and `ticket.<value>` as WebSocket subprotocol offers. The server selects only `signal` and consumes the digest within 30 seconds. Exclude `Sec-WebSocket-Protocol` and authorization headers from proxy and monitoring logs. Lease expiry, logout, and session revocation also apply to open sockets.
 
 ### Abuse limits and response protection
 
 | Sliding window of 60 seconds | Limit | Key |
 | --- | ---: | --- |
-| Request OTP | 5 | IP and normalized identifier |
+| Request OTP | 5 per identifier and 20 total | IP and normalized identifier |
 | Verify OTP | 10 | IP and normalized identifier |
 | Verify PIN | 10 | IP and account ID |
 | PIN management | 10 | IP and account ID |
@@ -90,27 +71,52 @@ The Zustand store keeps the access JWT in memory. Only the rotating refresh cred
 
 HTTP limits return 429 and Retry-After. The limiter is thread-safe, bounded and process-local. The server allows eight sockets per account. Responses use no-store, nosniff, DENY framing and strict-origin-when-cross-origin. Validation and database errors avoid echoing secrets and SQL. Apply request-size limits at the edge and trust forwarded client IPs only from the known reverse proxy.
 
-## Vercel and Render
+## Production Deployment & Security Checklist
 
-Use separate databases and secrets for evaluation and live deployments. Set these variables in the hosting dashboards. Do not commit real values.
+Use [render.yaml](render.yaml) for a single API instance with a persistent disk. With SQLite, run Alembic in the start command because the persistent disk is only available at runtime. A managed PostgreSQL deployment can run migrations from a pre-deploy command. Keep persistent storage for uploads in either setup. [Render disk behavior](https://render.com/docs/disks)
 
-| Service | Variable | Value |
+| Platform | Variable | Configuration |
 | --- | --- | --- |
-| Render | ENVIRONMENT | production |
-| Render | SECRET_KEY | A stable random secret generated with `openssl rand -hex 48`. Required in production and real OTP mode. Local demo mode generates an ephemeral key if omitted. |
-| Render | DEMO_MODE | true for evaluation, false for live use. Defaults to true. |
-| Render | ALLOWED_ORIGINS | Exact HTTPS web origins separated by commas, e.g. `https://your-app.vercel.app`. No wildcard, path or trailing slash. Add trusted previews individually. |
-| Render | DATABASE_URL | Persistent PostgreSQL connection using `postgresql+psycopg://`. Replace a provider's postgres:// or postgresql:// prefix with postgresql+psycopg://. Configure verified TLS. |
-| Render | OTP_DELIVERY_URL and OTP_DELIVERY_TOKEN | HTTPS delivery endpoint and its private Bearer credential for real OTPs. |
-| Vercel | NEXT_PUBLIC_API_URL | Public backend origin, e.g. `https://your-api.onrender.com`. Set before building and redeploy after changes. |
+| Render | `APP_ENV` | `production`, the default |
+| Render | `SECRET_KEY` | Required, generated with `openssl rand -hex 32` and stored as a secret |
+| Render | `ALLOWED_ORIGINS` | Required. Comma-separated HTTPS frontend origins, with no wildcard, path, or trailing slash |
+| Render | `DATABASE_URL` | Required. `sqlite:////var/data/signal.db` or a managed PostgreSQL URI with verified TLS |
+| Render | `UPLOAD_DIR` | Required writable absolute path. The Blueprint uses `/var/data/uploads` |
+| Render | `OTP_PROVIDER` | Required. `twilio` for SMS, `resend` or `smtp` for email |
+| Render | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Required for Twilio. Use an SMS-enabled E.164 sender |
+| Render | `RESEND_API_KEY`, `EMAIL_FROM` | Required for Resend. Verify the sender domain |
+| Render | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM` | Required for SMTP. Use authenticated TLS and a verified sender |
+| Render | `SMTP_PORT` | Defaults to `587` with STARTTLS. `465` uses implicit TLS |
+| Render | `TURN_URLS` | Optional comma-separated TURN or TURNS URIs |
+| Render | `TURN_SHARED_SECRET` | Optional Coturn REST authentication secret shared between the API and relay |
+| Render | `TURN_USERNAME`, `TURN_CREDENTIAL` | Alternative static relay pair. Browsers receive the pair at call setup, so prefer time-limited credentials |
+| Render | `TRUST_PROXY_HEADERS`, `TRUSTED_PROXY_CIDRS` | Defaults to false. After validating the edge behavior, enable with the immediate proxy and trusted upstream hop CIDRs |
+| Render | `MAX_GROUP_CALL_PARTICIPANTS` | Optional, defaults to `6` |
+| Render | `PORT`, `PYTHON_VERSION` | Render supplies the port. The Blueprint pins Python 3.12 |
+| Vercel | `NEXT_PUBLIC_API_URL` | Required public HTTPS backend origin, with no path |
 
-Use backend as the Render web service root and Python 3.12. Build with `pip install -r requirements.txt`. Run `alembic upgrade head` as a pre-deploy command or chain it before the start command. Set the readiness path to /ready.
+Configure the provider using the [Twilio SMS API](https://www.twilio.com/docs/messaging/api/message-resource), the [Resend email API](https://resend.com/docs/api-reference/emails/send-email), or a provider that supports authenticated SMTP. Use a paid Render service for this disk-backed Blueprint. Verify OTP delivery to a real test recipient before enabling public signup.
+
+Generate independent values for `SECRET_KEY` and, if using ephemeral TURN, `TURN_SHARED_SECRET`:
 
 ```sh
-uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --ws-max-size 147456 --no-access-log
+openssl rand -hex 32
+openssl rand -hex 32
 ```
 
-Use frontend as the Vercel root and the Next.js preset. Build with `npm run build`. Leave server secrets on Render. After deployment, test two distinct browser profiles over HTTPS and WSS, including reload, sign-out and device revocation. Confirm client IP attribution through the hosting proxy. For same-origin deployments omit NEXT_PUBLIC_API_URL and forward /api/* and /ws to FastAPI.
+With the Render environment populated, run the first migration from `backend/` or let the Blueprint start command run it:
+
+```sh
+mkdir -p "$UPLOAD_DIR"
+alembic upgrade head
+alembic check
+```
+
+- Keep one worker and one backend instance while WebSocket routing and rate limits are in memory.
+- Set the Render health path to `/health`. Confirm the database and storage both report `ok`. Check `/docs`, `/redoc`, and `/openapi.json` return 404.
+- Run Uvicorn with `--no-proxy-headers`. Before enabling forwarding in the app, confirm the immediate peers form a trusted boundary and send a forged header during staging to verify attribution rejects it. The app walks the chain right to left and stops at the first untrusted hop. [Render ingress guidance](https://render.com/articles/how-to-proxy-analytics-through-your-own-domain)
+- Use `frontend/` as the Vercel root and the Next.js preset. Set the public API origin before `npm run build`. Keep all provider, signing, and relay secrets on Render. Rotate any relay credentials previously bundled in the browser.
+- Verify phone or email onboarding, a two-device conversation over HTTPS/WSS, and a TURN-relayed call across different networks. Test a restore of both the database and uploads before go-live.
 
 ## Code map
 
@@ -153,13 +159,13 @@ npx playwright install chromium
 npm test
 ```
 
-For installed Chrome use `CHROME_CHANNEL=chrome npm test`. Add `E2E_PRODUCTION=1` to exercise the optimized Next.js build. Browser tests use separate loopback origins on ports 3137 and 8137 and a temporary SQLite database. [CI](.github/workflows/checks.yml) also checks migrations and production-mode auth on disposable PostgreSQL with a mocked delivery service. The smoke test creates accounts and messages. Run it only on an empty test database.
+For installed Chrome use `CHROME_CHANNEL=chrome npm test`. Browser tests use loopback origins, a temporary SQLite database, and a test-only OTP inbox. [CI](.github/workflows/checks.yml) also runs migrations and production-mode auth against disposable PostgreSQL with a test provider.
 
 ## AWS EC2 backend and Amplify frontend
 
 In the EC2 checkout, set `API_DOMAIN` in the root `.env` to the public API hostname, such as `api.example.com` or `203-0-113-10.sslip.io`. Point the hostname at EC2 and allow inbound TCP ports 80 and 443 for Caddy. Set `NEXT_PUBLIC_API_URL=https://<API_DOMAIN>` in Amplify before building from `frontend/`.
 
-Copy [backend/.env.example](backend/.env.example) to `backend/.env`. Use `ENVIRONMENT=development` and `DEMO_MODE=true` for the SQLite demo, set a persistent `SECRET_KEY` with `openssl rand -hex 48`, and set `ALLOWED_ORIGINS` to the deployed HTTPS frontend origin. For multiple origins, use a comma-separated list of full origins with no trailing slash. Compose sets `DATABASE_URL=sqlite:////app/data/signal.db` and `UPLOAD_DIR=/app/uploads` inside the container.
+Copy [backend/.env.example](backend/.env.example) to `backend/.env` and configure production values from the checklist above. Compose sets `DATABASE_URL=sqlite:////app/data/signal.db` and `UPLOAD_DIR=/app/uploads` and migrates before starting Uvicorn.
 
 Start and verify the stack from the root of the EC2 checkout:
 
@@ -170,21 +176,9 @@ curl -fsS "https://<API_DOMAIN>/health"
 
 The explicit `-f docker-compose.yml` selects the EC2 stack. Keep the same Compose project name across deploys to reuse the database, uploads, and certificate volumes.
 
-The [AWS workflow](.github/workflows/ci-cd.yml) expects the EC2 checkout at `~/signal-messenger-clone` on `main`, with permission to fetch GitHub and run Docker. Configure GitHub Actions secrets `EC2_HOST` (EC2 host), `EC2_USER` (SSH user), `EC2_SSH_KEY` (private key for that user), and `API_HEALTH_URL` (full HTTPS URL ending in `/health`). Pushes to `main` deploy the tested commit after both CI jobs pass.
+The optional [AWS workflow](.github/workflows/ci-cd.yml) expects the EC2 checkout at `~/signal-messenger-clone` on `main`, with permission to fetch GitHub and run Docker. Configure GitHub Actions secrets `EC2_HOST` (EC2 host), `EC2_USER` (SSH user), `EC2_SSH_KEY` (private key for that user), and `API_HEALTH_URL` (full HTTPS URL ending in `/health`). Set the repository variable `ENABLE_EC2_DEPLOY=true` to deploy main after both CI jobs pass.
 
-## Optional single-host PostgreSQL deployment
 
-[Compose](compose.yaml) runs migrations, one API worker, Next.js and a [Caddy HTTPS proxy](Caddyfile.postgres). Supply an external PostgreSQL database. Only Caddy publishes ports. Point DNS at the host and open ports 80 and 443. Check that 172.30.42.0/24 does not overlap the host network. Only the proxy IP is trusted for forwarded addresses.
-
-Set CHAT_HOST to the bare DNS name and provide DATABASE_URL, SECRET_KEY, DEMO_MODE and delivery settings as described above. Use a narrowly scoped database role, encrypted storage and verified TLS. Make the CA file available to both backend containers if required. In staging run
-
-```sh
-docker compose config --quiet
-docker compose up --build -d
-docker compose ps -a
-```
-
-Check the migration exit status, API readiness, certificates, cross-browser chat and socket behavior. Snapshot the database and record image digests before upgrades. Restore compatible images and schema together if rollback is necessary. Downgrading the initial migration drops tables.
 
 ### Release considerations
 
@@ -332,19 +326,11 @@ Run `alembic upgrade head` before starting the new backend. Revision `91ca11a8d6
 | `started_at`, `answered_at`, `ended_at` | UTC timestamps, with answer and end nullable while a call is in progress |
 | `duration_seconds` | Whole seconds from acceptance to hangup, zero when unanswered |
 
-Authenticated `GET /api/calls` returns the current user's finished calls newest-first with peer details and direction. Completed, missed, declined, and canceled calls also write a `call` message and update the conversation preview. Demo mode adds three sample call records with past timestamps.
+Authenticated `GET /api/calls` returns the current user's finished calls newest-first with peer details and direction. Completed, missed, declined, and canceled calls also write a `call` message and update the conversation preview.
 
 ### STUN and TURN
 
-The browser uses `stun:stun.l.google.com:19302` and `stun:stun1.l.google.com:19302` by default. Some networks require a TURN relay. To enable one, set all three optional variables at frontend build time, including on Vercel. [WebRTC transport overview](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Protocols)
-
-| Variable | Example or value |
-| --- | --- |
-| `NEXT_PUBLIC_TURN_URL` | `turns:turn.example.com:5349` |
-| `NEXT_PUBLIC_TURN_USERNAME` | Browser-facing relay username |
-| `NEXT_PUBLIC_TURN_CREDENTIAL` | Browser-facing relay credential |
-
-These variables are bundled into the browser client. Use relay credentials intended for client distribution and apply relay quotas. A production TURN setup can issue short-lived credentials through an authenticated endpoint.
+The authenticated `GET /api/calls/ice-servers` endpoint returns STUN and any configured TURN credentials. Configure Coturn REST authentication with the same `TURN_SHARED_SECRET` on both services to issue relay credentials valid for one hour. When the lookup fails, the browser falls back to STUN-only negotiation. [WebRTC transport overview](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Protocols)
 
 ### Direct and group video calls
 

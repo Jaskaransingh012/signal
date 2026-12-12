@@ -19,6 +19,8 @@ import { useGroupVoiceCall } from "./useGroupVoiceCall";
 import { useWebSocket } from "./useWebSocket";
 
 type Session = {
+  ice: Promise<RTCIceServer[]>;
+  iceServers?: RTCIceServer[];
   id?: string;
   requestId?: string;
   direction: CallDirection;
@@ -98,6 +100,7 @@ export function useVoiceCall() {
   ) {
     clearTimeout(endedTimer.current);
     const call: Session = {
+      ice: callIceServers(),
       direction,
       conversationId,
       callType,
@@ -238,6 +241,8 @@ export function useVoiceCall() {
     call.audio?.stopRingtone();
     call.microphone = capture(call, audioOnly);
     if (!(await call.microphone) || session.current !== call) return;
+    call.iceServers = await call.ice;
+    if (session.current !== call) return;
     patch({ phase: "connecting", joining: false });
     if (
       !sendEvent({
@@ -342,7 +347,7 @@ export function useVoiceCall() {
   }
 
   function peerConnection(call: Session) {
-    const pc = new RTCPeerConnection({ iceServers: callIceServers() });
+    const pc = new RTCPeerConnection({ iceServers: call.iceServers });
     call.pc = pc;
     pc.onicecandidate = ({ candidate }) => {
       if (candidate?.candidate && session.current === call)
@@ -418,6 +423,8 @@ export function useVoiceCall() {
       return;
     }
     if (!(await call.microphone) || session.current !== call) return;
+    call.iceServers = await call.ice;
+    if (session.current !== call) return;
     const pc = peerConnection(call);
     if (call.callType === "video") {
       offerCamera(pc, call.local);

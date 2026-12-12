@@ -6,7 +6,6 @@ from fastapi import Request
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from app.core.config import DEMO_MODE
 from app.core.rate_limit import client_ip
 from app.core.security import active_session, digest, sign, unauthorized
 from app.models import RefreshSession, User, WebSocketTicket, now, uid
@@ -34,7 +33,7 @@ def issue(
     family = previous.token_family_id if previous else uid()
     row = RefreshSession(
         id=uid(),
-        demo=DEMO_MODE,
+        demo=False,
         user_id=user.id,
         token_family_id=family,
         token_hash=digest(raw),
@@ -87,7 +86,7 @@ def rotate(db: Session, request: Request, raw: str):
     token_hash = digest(raw)
     user_id = db.scalar(
         select(RefreshSession.user_id).where(
-            RefreshSession.token_hash == token_hash, RefreshSession.demo == DEMO_MODE
+            RefreshSession.token_hash == token_hash, RefreshSession.demo.is_(False)
         )
     )
     if not user_id:

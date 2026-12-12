@@ -14,9 +14,14 @@ class ConnectionManager:
         self.connections: dict[str, set[WebSocket]] = defaultdict(set)
 
     async def connect(
-        self, user_id: str, websocket: WebSocket, key: str, expiry: float
+        self,
+        user_id: str,
+        websocket: WebSocket,
+        key: str,
+        expiry: float,
+        subprotocol: str | None = None,
     ) -> None:
-        await websocket.accept()
+        await websocket.accept(subprotocol=subprotocol)
         self.expiry[websocket] = expiry
         self.sessions[websocket] = key
         self.connections[user_id].add(websocket)

@@ -2,33 +2,16 @@ import hmac
 import secrets
 from datetime import timedelta
 
-import httpx
 from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.core.config import DEMO_MODE, OTP_DELIVERY_TOKEN, OTP_DELIVERY_URL
 from app.core.security import encode_secret, matches, proof, sign
 from app.models import OTPChallenge, User, now, uid
+from app.services.otp_delivery import OTPDeliveryService, send_code
 from app.services.sessions import issue
-
-
-def deliver(identifier: str, code: str):
-    if not OTP_DELIVERY_URL.startswith("https://") or not OTP_DELIVERY_TOKEN:
-        raise HTTPException(503, "OTP delivery is unavailable")
-    try:
-        response = httpx.post(
-            OTP_DELIVERY_URL,
-            headers={"Authorization": "Bearer " + OTP_DELIVERY_TOKEN},
-            json={"identifier": identifier, "code": code},
-            timeout=5,
-            follow_redirects=False,
-        )
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise HTTPException(503, "OTP delivery is unavailable") from exc
 
 
 def challenge(db: Session, identifier: str, value: str):
@@ -36,7 +19,7 @@ def challenge(db: Session, identifier: str, value: str):
     data = {
         "id": key,
         "identifier": identifier,
-        "otp_hash": proof(f"challenge:{DEMO_MODE}:{key}", value),
+        "otp_hash": proof(f"challenge:{key}", value),
         "created_at": now(),
         "expires_at": now() + timedelta(minutes=5),
         "attempts": 0,
@@ -53,17 +36,20 @@ def challenge(db: Session, identifier: str, value: str):
     return key
 
 
-def request_code(db: Session, identifier: str):
-    code = "123456" if DEMO_MODE else f"{secrets.randbelow(1_000_000):06d}"
+def request_code(db: Session, identifier: str, provider: OTPDeliveryService):
+    if not provider.accepts(identifier):
+        raise HTTPException(
+            400, "This service does not deliver codes to that type of address"
+        )
+    code = f"{secrets.randbelow(1_000_000):06d}"
     key = challenge(db, identifier, code)
-    if not DEMO_MODE:
-        try:
-            deliver(identifier, code)
-        except HTTPException:
-            db.execute(delete(OTPChallenge).where(OTPChallenge.id == key))
-            db.commit()
-            raise
-    return {"expires_in": 300, **({"mock_otp": code} if DEMO_MODE else {})}
+    try:
+        send_code(provider, identifier, code)
+    except HTTPException:
+        db.execute(delete(OTPChallenge).where(OTPChallenge.id == key))
+        db.commit()
+        raise
+    return {"message": "Verification code sent", "expires_in_seconds": 300}
 
 
 def consume(
@@ -90,9 +76,7 @@ def consume(
         raise HTTPException(
             429, "Challenge locked. Request a new code.", headers={"Retry-After": "30"}
         )
-    valid = hmac.compare_digest(
-        row.otp_hash, proof(f"challenge:{DEMO_MODE}:{row.id}", value)
-    )
+    valid = hmac.compare_digest(row.otp_hash, proof(f"challenge:{row.id}", value))
     if pin is not None:
         valid = valid and matches(pin_hash, pin)
     if not valid:
@@ -117,6 +101,8 @@ def lookup(db, identifier):
         select(User).where(
             User.phone_number == identifier
             if identifier.startswith("+")
+            else User.verified_email == identifier
+            if "@" in identifier
             else User.username == identifier
         )
     )
@@ -138,10 +124,11 @@ def create_user(db, identifier, body, request):
     phone = identifier.startswith("+")
     name = body.display_name
     user = User(
-        username="user_" + secrets.token_hex(6) if phone else identifier,
+        username="user_" + secrets.token_hex(6),
         phone_number=identifier if phone else None,
+        verified_email=None if phone else identifier,
         password_hash="!",
-        auth_kind="demo" if DEMO_MODE else "otp",
+        auth_kind="otp",
         display_name=name,
         avatar_color=body.avatar_color,
         avatar_initials="".join(part[0] for part in name.split())[:2].upper()[:4],

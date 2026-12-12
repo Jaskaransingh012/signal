@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import DEMO_MODE
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindow, get_limiter
 from app.core.security import (
@@ -26,25 +25,9 @@ from app.schemas import (
     Registration,
 )
 from app.services import challenges, sessions
+from app.services.otp_delivery import OTPDeliveryService, get_otp_delivery
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
-
-
-@router.get("/demo-users")
-def demos(db: Session = Depends(get_db)):
-    if not DEMO_MODE:
-        return []
-    return [
-        {
-            "username": u.username,
-            "display_name": u.display_name,
-            "avatar_color": u.avatar_color,
-            "avatar_initials": u.avatar_initials,
-        }
-        for u in db.scalars(
-            select(User).where(User.auth_kind == "seed").order_by(User.display_name)
-        )
-    ]
 
 
 @router.post("/request-otp")
@@ -53,9 +36,11 @@ def request_otp(
     request: Request,
     db: Session = Depends(get_db),
     limits: SlidingWindow = Depends(get_limiter),
+    provider: OTPDeliveryService = Depends(get_otp_delivery),
 ):
     limits.check(request, "request-otp", 5, body.identifier)
-    return challenges.request_code(db, body.identifier)
+    limits.check(request, "request-otp-ip", 20)
+    return challenges.request_code(db, body.identifier, provider)
 
 
 @router.post("/verify-otp")
@@ -70,9 +55,7 @@ def verify_otp(
     challenges.consume(db, identifier, body.code)
     user = challenges.lookup(db, identifier)
     if user:
-        if user.auth_kind not in ({"seed", "demo"} if DEMO_MODE else {"otp"}) or (
-            not DEMO_MODE and user.phone_number and user.phone_number != identifier
-        ):
+        if user.auth_kind not in {"seed", "otp"}:
             db.commit()
             raise HTTPException(
                 400, "Use the original sign-in method for this account."
@@ -219,7 +202,7 @@ def devices(
         select(RefreshSession)
         .where(
             RefreshSession.user_id == user.id,
-            RefreshSession.demo == DEMO_MODE,
+            RefreshSession.demo.is_(False),
             RefreshSession.revoked_at.is_(None),
             RefreshSession.expires_at > now(),
         )
@@ -247,7 +230,7 @@ def revoke_device(
 ):
     sessions.lock_user(db, user.id)
     row = db.get(RefreshSession, session_id)
-    if not row or row.user_id != user.id or row.demo != DEMO_MODE:
+    if not row or row.user_id != user.id or row.demo:
         raise HTTPException(404, "Session not found")
     sessions.revoke(db, user.id, row.token_family_id)
     return {"message": "Device revoked"}

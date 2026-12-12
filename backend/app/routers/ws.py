@@ -9,9 +9,9 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.config import ALLOWED_ORIGINS, MAX_GROUP_CALL_PARTICIPANTS
+from app.core.config import ALLOWED_ORIGINS, MAX_GROUP_CALL_PARTICIPANTS, PRODUCTION
 from app.core.database import SessionLocal
-from app.core.rate_limit import allowed
+from app.core.rate_limit import allowed, client_ip
 from app.core.security import active_session
 from app.models import (
     Conversation,
@@ -62,24 +62,34 @@ def members(db, chat_id: str) -> list[str]:
 
 @router.websocket("/ws")
 async def websocket_endpoint(socket: WebSocket):
+    protocols = socket.scope.get("subprotocols", [])
+    subprotocol = None
+    ticket = None
+    if not socket.query_params and len(protocols) == 2 and protocols[0] == "signal":
+        if protocols[1].startswith("ticket."):
+            ticket = protocols[1].removeprefix("ticket.")
+            subprotocol = "signal"
+    elif not PRODUCTION and list(socket.query_params.keys()) == ["ticket"]:
+        values = socket.query_params.getlist("ticket")
+        if len(values) == 1:
+            ticket = values[0]
     if (
         socket.headers.get("origin") not in ALLOWED_ORIGINS
-        or list(socket.query_params.keys()) != ["ticket"]
-        or len(socket.query_params.getlist("ticket")) != 1
-        or not allowed(
-            "connect", socket.client.host if socket.client else "unknown", 60
-        )
+        or not ticket
+        or not allowed("connect", client_ip(socket), 60)
     ):
         await socket.close(code=1008)
         return
     with SessionLocal() as db:
-        session = consume_ticket(db, socket.query_params["ticket"])
+        session = consume_ticket(db, ticket)
     if not session or len(manager.connections.get(session.user_id, ())) >= 8:
         await socket.close(code=1008)
         return
     user_id = session.user_id
     key = session.token_family_id
-    await manager.connect(user_id, socket, key, session.expires_at.timestamp())
+    await manager.connect(
+        user_id, socket, key, session.expires_at.timestamp(), subprotocol
+    )
     try:
         # A revocation could have committed during the awaited handshake.
         with SessionLocal() as db:

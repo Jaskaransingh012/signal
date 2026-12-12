@@ -12,7 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import DEMO_MODE, SECRET_KEY
+from app.core.config import SECRET_KEY
 from app.core.database import get_db
 from app.models import RefreshSession, User, now, uid
 
@@ -62,7 +62,7 @@ def sign(subject: str, kind: str, version: int, **claims):
             "iat": issued,
             "exp": issued + ttl,
             "jti": uid(),
-            "demo": DEMO_MODE,
+            "demo": False,
             **claims,
         },
         SECRET_KEY,
@@ -86,7 +86,7 @@ def decode(token: str, kind: str):
         data["type"] != kind
         or type(data["exp"]) is not int
         or type(data["iat"]) is not int
-        or data["demo"] is not DEMO_MODE
+        or data["demo"] is not False
         or type(data["tv"]) is not int
         or not all(isinstance(data[k], str) and data[k] for k in ("jti", "sub"))
     ):
@@ -97,7 +97,7 @@ def decode(token: str, kind: str):
 def active_session(db: Session, family: str, user_id: str):
     return db.scalar(
         select(RefreshSession).where(
-            RefreshSession.demo == DEMO_MODE,
+            RefreshSession.demo.is_(False),
             RefreshSession.token_family_id == family,
             RefreshSession.user_id == user_id,
             RefreshSession.revoked_at.is_(None),

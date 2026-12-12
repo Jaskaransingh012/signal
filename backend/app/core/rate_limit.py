@@ -1,9 +1,12 @@
 from collections import deque
+from ipaddress import ip_address
 from math import ceil
 from threading import Lock
 from time import monotonic
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, WebSocket
+
+from app.core.config import settings
 
 
 class SlidingWindow:
@@ -46,8 +49,31 @@ class SlidingWindow:
             )
 
 
-def client_ip(request):
-    return request.client.host if request.client else "unknown"
+def client_ip(request: Request | WebSocket) -> str:
+    peer = request.client.host if request.client else "unknown"
+    if not settings.trusted_proxies:
+        return peer
+
+    def normalized(value):
+        address = ip_address(value)
+        return getattr(address, "ipv4_mapped", None) or address
+
+    def trusted(address):
+        return any(address in network for network in settings.trusted_proxies)
+
+    values = request.headers.getlist("x-forwarded-for")
+    if not values or sum(map(len, values)) > 2048:
+        return peer
+    try:
+        if not trusted(normalized(peer)):
+            return peer
+        chain = [
+            normalized(part.strip()) for value in values for part in value.split(",")
+        ]
+    except ValueError:
+        return peer
+    # Proxies append hops on the right. Stop before reaching caller-controlled entries.
+    return next((str(hop) for hop in reversed(chain) if not trusted(hop)), peer)
 
 
 limiter = SlidingWindow()

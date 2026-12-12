@@ -3,7 +3,6 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import DEMO_MODE
 from app.models import (
     Contact,
     Conversation,
@@ -26,9 +25,7 @@ PEOPLE = [
 
 
 def seed(db: Session) -> None:
-    if not DEMO_MODE or db.scalar(
-        select(User.id).where(User.auth_kind == "seed").limit(1)
-    ):
+    if db.scalar(select(User.id).where(User.auth_kind == "seed").limit(1)):
         return
     reserved = set(
         db.scalars(
@@ -126,6 +123,25 @@ def seed(db: Session) -> None:
             )
         chat.updated_at = msg.created_at
     db.commit()
+
+
+def main():
+    import argparse
+
+    from app.core.config import PRODUCTION, UPLOAD_DIR
+    from app.core.database import SessionLocal
+
+    parser = argparse.ArgumentParser(
+        description="Create sample accounts and content on a disposable database"
+    )
+    parser.add_argument("--force-seed", action="store_true")
+    args = parser.parse_args()
+    if PRODUCTION and not args.force_seed:
+        parser.error("Refusing to seed a production database without --force-seed")
+    with SessionLocal() as db:
+        seed(db)
+        seed_calls(db)
+        seed_media(db, UPLOAD_DIR)
 
 
 def seed_media(db: Session, upload_dir):
@@ -297,3 +313,7 @@ def seed_calls(db: Session) -> None:
         db.add(log)
         timeline_message(db, log, receipt_status="read")
     db.commit()
+
+
+if __name__ == "__main__":
+    main()

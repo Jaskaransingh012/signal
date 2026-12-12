@@ -1,55 +1,213 @@
 import os
-import secrets
+import re
+from dataclasses import dataclass
+from email.utils import parseaddr
+from ipaddress import ip_network
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
-
-ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
-if ENVIRONMENT not in {"development", "production", "test"}:
-    raise RuntimeError("Invalid ENVIRONMENT")
-PRODUCTION = ENVIRONMENT == "production"
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./messenger.db")
-ALLOWED_ORIGINS = [
-    s.strip()
-    for s in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
-    if s.strip()
-]
-if not ALLOWED_ORIGINS:
-    raise RuntimeError("Configure at least one allowed origin")
-for origin in ALLOWED_ORIGINS:
-    parsed = urlsplit(origin)
-    if (
-        not parsed.hostname
-        or parsed.username
-        or "*" in origin
-        or parsed.scheme not in ("http", "https")
-        or origin != f"{parsed.scheme}://{parsed.netloc}"
-        or (PRODUCTION and parsed.scheme != "https")
-    ):
-        raise RuntimeError("Configure explicit frontend origins (HTTPS in production)")
-if PRODUCTION and not DATABASE_URL.startswith("postgresql+psycopg://"):
-    raise RuntimeError("Production requires a PostgreSQL DATABASE_URL using psycopg")
+BACKEND = Path(__file__).resolve().parents[2]
+load_dotenv(BACKEND / ".env", override=False)
 
 
-mode = os.getenv("DEMO_MODE", "true").lower()
-if mode not in {"true", "false"}:
-    raise RuntimeError("DEMO_MODE must be true or false")
-DEMO_MODE = mode == "true"
-SECRET_KEY = os.getenv("SECRET_KEY") or ""
-if not SECRET_KEY and not PRODUCTION and DEMO_MODE:
-    SECRET_KEY = secrets.token_urlsafe(48)
-if len(SECRET_KEY.encode()) < 32:
-    raise RuntimeError("Supply a random SECRET_KEY of at least 32 bytes")
-OTP_DELIVERY_URL = os.getenv("OTP_DELIVERY_URL", "")
-OTP_DELIVERY_TOKEN = os.getenv("OTP_DELIVERY_TOKEN", "")
+def required(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"{name} is required")
+    return value
 
-UPLOAD_DIR = Path(
-    os.getenv("UPLOAD_DIR", str(Path(__file__).resolve().parents[2] / "uploads"))
-).resolve()
 
+def csv(name: str, default: str = "") -> tuple[str, ...]:
+    return tuple(
+        part.strip() for part in os.getenv(name, default).split(",") if part.strip()
+    )
+
+
+@dataclass(frozen=True, repr=False)
+class Settings:
+    app_env: str
+    secret_key: str
+    allowed_origins: tuple[str, ...]
+    database_url: str
+    upload_dir: Path
+    otp_provider: str
+    otp_credentials: dict[str, str]
+    turn_urls: tuple[str, ...]
+    turn_username: str
+    turn_credential: str
+    turn_shared_secret: str
+    trusted_proxies: tuple
+
+    @classmethod
+    def from_env(cls):
+        env = os.getenv("APP_ENV", "production")
+        if env not in {"production", "development", "test"}:
+            raise RuntimeError("APP_ENV must be production, development or test")
+        production = env == "production"
+        key = required("SECRET_KEY")
+        if (
+            len(key) < 32
+            or len(set(key)) < 12
+            or any(key[period:] == key[:-period] for period in range(1, 17))
+            or re.search(
+                r"change.?me|placeholder|dev.secret|your.secret|example.secret",
+                key,
+                re.IGNORECASE,
+            )
+        ):
+            raise RuntimeError(
+                "SECRET_KEY must be randomly generated (openssl rand -hex 32)"
+            )
+        origins = csv("ALLOWED_ORIGINS", "" if production else "http://127.0.0.1:3000")
+        if not origins:
+            raise RuntimeError("ALLOWED_ORIGINS requires explicit frontend origins")
+        for origin in origins:
+            try:
+                url = urlsplit(origin)
+                valid_port = url.port is None or url.port > 0
+            except ValueError as exc:
+                raise RuntimeError("Invalid ALLOWED_ORIGINS entry") from exc
+            if (
+                not url.hostname
+                or not valid_port
+                or url.username is not None
+                or "*" in origin
+                or url.scheme not in {"http", "https"}
+                or origin != f"{url.scheme}://{url.netloc}"
+                or any(char.isspace() for char in origin)
+                or (production and url.scheme != "https")
+            ):
+                raise RuntimeError(
+                    "ALLOWED_ORIGINS requires explicit HTTPS origins in production"
+                )
+        database = (
+            required("DATABASE_URL")
+            if production
+            else os.getenv("DATABASE_URL", "sqlite:///./messenger.db")
+        )
+        if database.startswith(("postgres://", "postgresql://")):
+            database = "postgresql+psycopg://" + database.split("://", 1)[1]
+        try:
+            parsed = make_url(database)
+        except ArgumentError:
+            raise RuntimeError("Invalid DATABASE_URL") from None
+        if parsed.drivername not in {"sqlite", "postgresql+psycopg"} or (
+            production
+            and parsed.drivername == "sqlite"
+            and (
+                not Path(parsed.database or "").is_absolute()
+                or parsed.query.get("mode") == "memory"
+            )
+        ):
+            raise RuntimeError(
+                "DATABASE_URL must use persistent SQLite or PostgreSQL with psycopg"
+            )
+        upload = (
+            required("UPLOAD_DIR")
+            if production
+            else os.getenv("UPLOAD_DIR", str(BACKEND / "uploads"))
+        )
+        if production and not Path(upload).is_absolute():
+            raise RuntimeError("UPLOAD_DIR must be absolute in production")
+        provider = os.getenv("OTP_PROVIDER", "" if production else "console")
+        fields = {
+            "console": (),
+            "twilio": ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER"),
+            "resend": ("RESEND_API_KEY", "EMAIL_FROM"),
+            "smtp": ("SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM"),
+        }
+        if provider not in fields or (production and provider == "console"):
+            raise RuntimeError(
+                "OTP_PROVIDER must be twilio, resend or smtp in production"
+            )
+        credentials = {name: required(name) for name in fields[provider]}
+        if provider == "twilio" and (
+            not re.fullmatch(r"AC[0-9a-fA-F]{32}", credentials["TWILIO_ACCOUNT_SID"])
+            or not re.fullmatch(r"[0-9a-fA-F]{32}", credentials["TWILIO_AUTH_TOKEN"])
+            or not re.fullmatch(
+                r"\+[1-9][0-9]{7,14}", credentials["TWILIO_FROM_NUMBER"]
+            )
+        ):
+            raise RuntimeError(
+                "Configure TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and an E.164 TWILIO_FROM_NUMBER"
+            )
+        if provider in {"resend", "smtp"}:
+            sender = credentials["EMAIL_FROM"]
+            if (
+                any(char in sender for char in "\r\n")
+                or "@" not in parseaddr(sender)[1]
+            ):
+                raise RuntimeError("EMAIL_FROM requires a valid sender address")
+        if provider == "resend" and not re.fullmatch(
+            r"re_[A-Za-z0-9_-]{12,}", credentials["RESEND_API_KEY"]
+        ):
+            raise RuntimeError("RESEND_API_KEY is invalid")
+        if provider == "smtp":
+            port = os.getenv("SMTP_PORT", "587")
+            if not port.isdecimal() or not 1 <= int(port) <= 65535:
+                raise RuntimeError("SMTP_PORT is invalid")
+            credentials["SMTP_PORT"] = port
+        urls = csv("TURN_URLS")
+        username, credential, shared = (
+            os.getenv(name, "")
+            for name in ("TURN_USERNAME", "TURN_CREDENTIAL", "TURN_SHARED_SECRET")
+        )
+        if any(
+            not re.fullmatch(r"turns?:[^\s/@?#]+(?:\?transport=(?:udp|tcp))?", url)
+            for url in urls
+        ):
+            raise RuntimeError("TURN_URLS must contain credential-free TURN URIs")
+        if (
+            (urls and bool(shared) == bool(username and credential))
+            or (not urls and (username or credential or shared))
+            or bool(username) != bool(credential)
+            or (shared and len(shared) < 32)
+        ):
+            raise RuntimeError(
+                "Configure TURN_URLS with either a strong TURN_SHARED_SECRET or both static credentials"
+            )
+        trust = os.getenv("TRUST_PROXY_HEADERS", "false").lower()
+        if trust not in {"true", "false"}:
+            raise RuntimeError("TRUST_PROXY_HEADERS must be true or false")
+        proxy_ranges = ()
+        if trust == "true":
+            try:
+                proxy_ranges = tuple(
+                    ip_network(value) for value in csv("TRUSTED_PROXY_CIDRS")
+                )
+            except ValueError:
+                raise RuntimeError("Invalid TRUSTED_PROXY_CIDRS") from None
+            if not proxy_ranges or any(not net.prefixlen for net in proxy_ranges):
+                raise RuntimeError(
+                    "Specify only trusted peer ranges in TRUSTED_PROXY_CIDRS"
+                )
+        return cls(
+            env,
+            key,
+            origins,
+            database,
+            Path(upload).resolve(),
+            provider,
+            credentials,
+            urls,
+            username,
+            credential,
+            shared,
+            proxy_ranges,
+        )
+
+
+settings = Settings.from_env()
+APP_ENV = settings.app_env
+PRODUCTION = APP_ENV == "production"
+SECRET_KEY = settings.secret_key
+ALLOWED_ORIGINS = settings.allowed_origins
+DATABASE_URL = settings.database_url
+UPLOAD_DIR = settings.upload_dir
 
 MAX_GROUP_CALL_PARTICIPANTS = int(os.getenv("MAX_GROUP_CALL_PARTICIPANTS", "6"))
 if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 6:

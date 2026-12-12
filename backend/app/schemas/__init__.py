@@ -96,7 +96,10 @@ Color = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 
 
 class OTPRequest(BaseModel):
-    identifier: str = Field(pattern=r"^(\+[1-9][0-9]{7,14}|[a-z0-9_]{3,30})$")
+    identifier: str = Field(
+        max_length=92,
+        pattern=r"^(\+[1-9][0-9]{7,14}|[a-z0-9_+'-]+(?:\.[a-z0-9_+'-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})$",
+    )
 
     @field_validator("identifier", mode="before")
     @classmethod

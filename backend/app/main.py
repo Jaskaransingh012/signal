@@ -1,20 +1,23 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager, suppress
+from tempfile import TemporaryFile
+from time import perf_counter
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, update
+from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.core.config import ALLOWED_ORIGINS, DEMO_MODE, PRODUCTION, UPLOAD_DIR
+from app.core.config import ALLOWED_ORIGINS, PRODUCTION, UPLOAD_DIR
 from app.core.database import SessionLocal, engine
 from app.core.group_call_schema import ensure_sqlite_call_schema
-from app.core.logging_filters import configure_logs
+from app.core.logging import configure_logs, request_id_context
 from app.core.message_schema import ensure_sqlite_message_schema
-from app.core.rate_limit import allowed
-from app.core.seed import seed, seed_calls, seed_media
+from app.core.rate_limit import allowed, client_ip
 from app.models import User
 from app.routers import auth, calls, contacts, conversations, messages, ws
 from app.services.call_manager import recover_calls
@@ -24,18 +27,18 @@ from app.services.expiration_worker import expiration_worker
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     configure_logs()
-    ensure_sqlite_call_schema(engine)
-    ensure_sqlite_message_schema(engine)
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not PRODUCTION:
+        ensure_sqlite_call_schema(engine)
+        ensure_sqlite_message_schema(engine)
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not storage_ready():
+        raise RuntimeError("UPLOAD_DIR must exist and be writable")
     with SessionLocal.begin() as db:
         db.execute(update(User).where(User.is_online.is_(True)).values(is_online=False))
     with SessionLocal() as db:
         recover_calls(db)
-        seed(db)
-        if DEMO_MODE:
-            seed_calls(db)
-            seed_media(db, UPLOAD_DIR)
     worker = asyncio.create_task(expiration_worker())
+    logger.info("Application ready", extra={"event_name": "startup"})
     try:
         yield
     finally:
@@ -49,7 +52,10 @@ app = FastAPI(
     title="Messenger",
     lifespan=lifespan,
     openapi_url=None if PRODUCTION else "/openapi.json",
+    docs_url=None if PRODUCTION else "/docs",
+    redoc_url=None if PRODUCTION else "/redoc",
 )
+logger = logging.getLogger(__name__)
 
 
 @app.exception_handler(RequestValidationError)
@@ -103,7 +109,7 @@ async def guard(request: Request, call_next):
             or int(length) > limit
         ):
             return JSONResponse({"detail": "A bounded request body is required"}, 413)
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request)
     if request.url.path.startswith("/api/") and (
         not allowed("api", ip, 300)
         or (
@@ -124,7 +130,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
-    expose_headers=["Retry-After"],
+    expose_headers=["Retry-After", "X-Request-ID"],
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
@@ -140,27 +146,76 @@ for router in (
 app.include_router(messages.attachments_router)
 
 
+def storage_ready() -> bool:
+    try:
+        with TemporaryFile(dir=UPLOAD_DIR) as probe:
+            probe.write(b"ok")
+            probe.flush()
+        return True
+    except OSError:
+        return False
+
+
 @app.get("/health")
-def health():
-    return {"status": "ok"}
-
-
 @app.get("/ready")
-def ready():
-    with SessionLocal() as db:
-        db.execute(select(User.id).limit(1))
-    return {"status": "ready"}
+def health():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        db = "ok"
+    except SQLAlchemyError:
+        db = "unavailable"
+    storage = "ok" if storage_ready() else "unavailable"
+    ready = db == storage == "ok"
+    return JSONResponse(
+        {"status": "ok" if ready else "degraded", "db": db, "storage": storage},
+        status_code=200 if ready else 503,
+    )
 
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    request_id = uuid4().hex
+    token = request_id_context.set(request_id)
+    start = perf_counter()
+    try:
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception(
+                "HTTP request failed", extra={"event_name": "http_failure"}
+            )
+            response = JSONResponse(
+                {"detail": "Internal server error", "request_id": request_id},
+                status_code=500,
+            )
+            origin = request.headers.get("origin")
+            if origin in ALLOWED_ORIGINS:
+                response.headers["Access-Control-Allow-Origin"] = origin
+                response.headers["Access-Control-Expose-Headers"] = "X-Request-ID"
+                response.headers["Vary"] = "Origin"
+        logger.info(
+            "HTTP request",
+            extra={
+                "event_name": "http_request",
+                "status_code": response.status_code,
+                "duration_ms": round((perf_counter() - start) * 1000),
+            },
+        )
+    finally:
+        request_id_context.reset(token)
     response.headers.setdefault("Cache-Control", "no-store")
     response.headers.update(
         {
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "strict-origin-when-cross-origin",
+            "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
+            "X-Request-ID": request_id,
         }
     )
+    if PRODUCTION:
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
     return response

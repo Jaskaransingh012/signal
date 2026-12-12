@@ -1,4 +1,7 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 async function submitDemoAuth(page: Page, button: Locator, endpoint: string) {
   const submit = () =>
@@ -20,26 +23,32 @@ async function submitDemoAuth(page: Page, button: Locator, endpoint: string) {
   expect(response.status(), `POST /api/auth/${endpoint}`).toBe(200);
 }
 
-async function demoLogin(page: Page, identifier: string) {
-  await page.goto("/");
-  let requestButton;
-  if (identifier.startsWith("+")) {
-    await page.getByPlaceholder("+14155550123 or alice").fill(identifier);
-    requestButton = page.getByText("Send code");
-  } else {
-    await page.getByText("Quick Demo Accounts").click();
-    requestButton = page.getByRole("button", {
-      name: new RegExp("@" + identifier),
-    });
-  }
-  await submitDemoAuth(page, requestButton, "request-otp");
-  await expect(page.getByText("Demo OTP: 123456")).toBeVisible();
-  await page.getByLabel("Verification code").fill("123456");
+async function enterDeliveredCode(page: Page, identifier: string) {
+  await page.getByPlaceholder("Phone number or email").fill(identifier);
+  await submitDemoAuth(page, page.getByText("Send code"), "request-otp");
+  const key = createHash("sha256").update(identifier).digest("hex");
+  const code = await readFile(
+    join(process.env.CHAT_E2E_DIR!, "otp", key),
+    "utf8",
+  );
+  await page.getByLabel("Verification code").fill(code);
   await submitDemoAuth(
     page,
     page.getByRole("button", { name: "Verify code" }),
     "verify-otp",
   );
+}
+
+async function demoLogin(page: Page, identifier: string) {
+  await page.goto("/");
+  const fixtures: Record<string, string> = {
+    alice: "+15550101",
+    bob: "+15550102",
+    maya: "+15550103",
+    david: "+15550104",
+    elena: "+15550105",
+  };
+  await enterDeliveredCode(page, fixtures[identifier] ?? identifier);
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
   await expect(page.getByText("Reconnecting...")).toHaveCount(0);
 }
@@ -193,19 +202,13 @@ test("new user profile, PIN login, sessions and global logout", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByPlaceholder("+14155550123 or alice").fill("test_person");
-  await page.getByText("Send code").click();
-  await page.getByLabel("Verification code").fill("123456");
-  await page.getByText("Verify code").click();
+  await enterDeliveredCode(page, "test-person@example.test");
   await page.getByLabel("Display name").fill("Test Person");
   await page.getByLabel(/Registration Lock PIN/).fill("4938");
   await page.getByText("Finish setup").click();
   await page.getByTitle("Settings").click();
   await page.getByText("Log out", { exact: true }).click();
-  await page.getByPlaceholder("+14155550123 or alice").fill("test_person");
-  await page.getByText("Send code").click();
-  await page.getByLabel("Verification code").fill("123456");
-  await page.getByText("Verify code").click();
+  await enterDeliveredCode(page, "test-person@example.test");
   await page.getByLabel("Signal PIN").fill("4938");
   await page.getByText("Verify PIN").click();
   await page.getByTitle("Settings").click();
@@ -289,7 +292,7 @@ test("failed refresh clears protected UI and redirects once", async ({
   await expect(
     page.getByText("Session expired. Please sign in again."),
   ).toBeVisible();
-  await expect(page.getByText("Quick Demo Accounts")).toBeVisible();
+  await expect(page.getByPlaceholder("Phone number or email")).toBeVisible();
   expect(refreshes).toBe(1);
 });
 
@@ -475,7 +478,7 @@ voiceTest(
     try {
       await watchMic(page);
       await watchMic(other);
-      await other.routeWebSocket(/\/ws\?/, (route) => {
+      await other.routeWebSocket(/\/ws$/, (route) => {
         const server = route.connectToServer();
         let offer: string | Buffer | undefined;
         let offerDelivered = false;
@@ -623,10 +626,7 @@ test("add a contact by formatted phone immediately and show it as saved", async 
   page,
 }) => {
   await page.goto("/");
-  await page.getByPlaceholder("+14155550123 or alice").fill("lookup_browser");
-  await page.getByText("Send code").click();
-  await page.getByLabel("Verification code").fill("123456");
-  await page.getByText("Verify code").click();
+  await enterDeliveredCode(page, "lookup-browser@example.test");
   await page.getByLabel("Display name").fill("Lookup Tester");
   await page.getByText("Finish setup").click();
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
@@ -758,7 +758,7 @@ voiceTest(
       );
     let iceBeforeOffer = false;
     try {
-      await page.routeWebSocket(/\/ws\?/, (route) => {
+      await page.routeWebSocket(/\/ws$/, (route) => {
         const server = route.connectToServer();
         let firstOffer: string | Buffer | undefined;
         let delivered = false;

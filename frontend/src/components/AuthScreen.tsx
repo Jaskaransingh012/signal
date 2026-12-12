@@ -1,12 +1,7 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
-import {
-  ArrowLeft,
-  ChevronDown,
-  MessageCircle,
-  ShieldCheck,
-} from "lucide-react";
-import { api, type LoginResult, type Demo } from "@/lib/api";
+import { ArrowLeft, MessageCircle, ShieldCheck } from "lucide-react";
+import { api, type LoginResult } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 
 type Step = "identifier" | "code" | "pin" | "profile" | "login" | "register";
@@ -36,7 +31,7 @@ const colors = [
 ];
 const input =
   "mt-2 block w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100";
-const validId = /^(?:\+[1-9][0-9]{7,14}|[a-z0-9_]{3,30})$/;
+const validId = /^(?:\+[1-9][0-9]{7,14}|[^\s@]+@[^\s@]+\.[a-z]{2,})$/;
 const digits = (value: string) => value.replace(/[^0-9]/g, "").slice(0, 6);
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -87,8 +82,6 @@ export function AuthScreen() {
     [token, setToken] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [demos, setDemos] = useState<Demo[]>([]),
-    [mock, setMock] = useState(""),
     [deadline, setDeadline] = useState(0),
     [clock, setClock] = useState(0),
     [expired, setExpired] = useState(false);
@@ -97,18 +90,10 @@ export function AuthScreen() {
   const remaining = Math.max(0, Math.ceil((deadline - clock) / 1000));
   const cooldown = Math.max(0, remaining - 270);
   useEffect(() => {
-    let disposed = false;
-    api
-      .demos()
-      .then((users) => {
-        if (!disposed) setDemos(users);
-      })
-      .catch(() => {});
     const show = useAuthStore.getState().expired;
     setExpired(show);
     const timeout = setTimeout(() => setExpired(false), 6000);
     return () => {
-      disposed = true;
       clearTimeout(timeout);
     };
   }, []);
@@ -140,8 +125,7 @@ export function AuthScreen() {
     const result = await api.otp(value);
     setIdentifier(value);
     setClock(Date.now());
-    setDeadline(Date.now() + 1000 * result.expires_in);
-    setMock(result.mock_otp || "");
+    setDeadline(Date.now() + 1000 * result.expires_in_seconds);
     change("code");
   }
   function finish(result: LoginResult) {
@@ -218,7 +202,7 @@ export function AuthScreen() {
         {step === "identifier" && (
           <>
             <label className="block text-sm font-medium">
-              Phone number or username
+              Phone number or email
               <input
                 autoFocus
                 autoComplete="username"
@@ -227,45 +211,16 @@ export function AuthScreen() {
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 aria-invalid={!!id && !valid}
-                placeholder="+14155550123 or alice"
+                placeholder="Phone number or email"
+                maxLength={92}
                 className={input}
               />
               <span
                 className={`mt-2 block text-xs font-normal ${id && !valid ? "text-red-700" : "text-slate-500"}`}
               >
-                Use + and 8–15 digits, or 3–30 letters, digits or underscores.
+                Use an international phone number or an email address.
               </span>
             </label>
-            {demos.length > 0 && (
-              <details className="group rounded-xl border border-slate-200">
-                <summary className="flex cursor-pointer list-none items-center justify-between p-3 text-sm font-semibold text-blue-700">
-                  Quick Demo Accounts
-                  <ChevronDown size={17} className="group-open:rotate-180" />
-                </summary>
-                <div className="border-t p-1">
-                  {demos.map((u) => (
-                    <button
-                      key={u.username}
-                      disabled={busy}
-                      type="button"
-                      onClick={() => run(() => send(u.username))}
-                      className="flex w-full items-center gap-3 rounded-lg p-2 text-left text-sm hover:bg-blue-50"
-                    >
-                      <span
-                        className="grid h-8 w-8 place-items-center rounded-full text-xs font-semibold text-white"
-                        style={{ background: u.avatar_color }}
-                      >
-                        {u.avatar_initials}
-                      </span>
-                      {u.display_name}
-                      <span className="ml-auto text-xs text-slate-500">
-                        @{u.username}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </details>
-            )}
           </>
         )}
         {step === "code" && (
@@ -273,11 +228,6 @@ export function AuthScreen() {
             <p className="text-center text-sm text-slate-600">
               Use the six-digit code for <strong>{id}</strong>.
             </p>
-            {mock && (
-              <div className="rounded-xl bg-blue-50 p-3 text-center text-sm font-semibold text-blue-800">
-                Demo OTP: {mock}
-              </div>
-            )}
             <CodeInput value={code} onChange={setCode} />
             <div className="flex items-center justify-between text-xs tabular-nums text-slate-600">
               <span>
@@ -408,8 +358,7 @@ export function AuthScreen() {
           </button>
         )}
         <p className="text-center text-xs leading-5 text-slate-500">
-          {demos.length > 0 ? "Demo accounts are shared. " : ""}Messages are
-          stored on the server without end-to-end encryption.
+          Messages are stored on the server without end-to-end encryption.
         </p>
       </form>
     </main>

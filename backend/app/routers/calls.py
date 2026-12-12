@@ -1,15 +1,46 @@
+import base64
+import hashlib
+import hmac
 from collections import defaultdict
+from time import time
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models import CallLog, CallParticipant, Conversation, ConversationMember, User
 from app.services.chat import user_dict
 
 router = APIRouter(prefix="/api/calls", tags=["calls"])
+
+
+@router.get("/ice-servers")
+def ice_servers(user: User = Depends(get_current_user)):
+    servers = [
+        {"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]}
+    ]
+    if settings.turn_urls:
+        username, credential = settings.turn_username, settings.turn_credential
+        if settings.turn_shared_secret:
+            username = f"{int(time()) + 3600}:{user.id}"
+            digest = hmac.digest(
+                settings.turn_shared_secret.encode(), username.encode(), hashlib.sha1
+            )
+            credential = base64.b64encode(digest).decode()
+        servers.append(
+            {
+                "urls": list(settings.turn_urls),
+                "username": username,
+                "credential": credential,
+            }
+        )
+    return JSONResponse(
+        {"iceServers": servers}, headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.get("")

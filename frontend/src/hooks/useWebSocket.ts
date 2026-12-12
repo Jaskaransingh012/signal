@@ -1,12 +1,52 @@
 "use client";
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { expireCachedMessages } from "@/hooks/useMessageExpiration";
-import { API_URL, api } from "@/lib/api";
+import { api } from "@/lib/api";
+import { socketUrl } from "@/lib/env";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
 import { useCallStore } from "@/store/useCallStore";
 import type { CallSignal, GroupCallSignal } from "@/types/calls";
-import type { Conversation, Message } from "@/types";
+import type { Conversation, Message, MessageReaction } from "@/types";
+
+type ChatEvent =
+  | {
+      type: "error";
+      message: string;
+      conversation_id?: string;
+      client_temp_id?: string;
+    }
+  | {
+      type: "message:reaction_updated";
+      conversation_id: string;
+      message_id: string;
+      reactions: MessageReaction[];
+    }
+  | {
+      type: "conversation:timer_updated";
+      conversation_id: string;
+      disappearing_timer_seconds: number | null;
+    }
+  | { type: "messages:expired"; conversation_id: string; message_ids: string[] }
+  | {
+      type: "group:updated";
+      conversation: Omit<Conversation, "unread_count">;
+      added_user_ids?: string[];
+    }
+  | {
+      type: "group:removed";
+      conversation_id: string;
+      updated_at: string;
+      name: string;
+    }
+  | { type: "message:new"; message: Message }
+  | { type: "receipt:update"; message_id: string; status: Message["status"] }
+  | {
+      type: "typing:start" | "typing:stop";
+      conversation_id: string;
+      user_id: string;
+    }
+  | { type: "presence:update"; user_id: string; is_online: boolean };
 export function useWebSocket(
   onCall: (signal: CallSignal) => void,
   onDisconnect: () => void,
@@ -39,12 +79,9 @@ export function useWebSocket(
       }
       if (disposed || useAuthStore.getState().user?.id !== user.id) return;
 
-      const url = new URL(API_URL || window.location.origin);
-      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-      url.pathname = "/ws";
+      const url = socketUrl();
 
-      url.searchParams.set("ticket", ticket);
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, ["signal", `ticket.${ticket}`]);
       socket.current = ws;
       ws.onopen = () => {
         if (disposed) return;
@@ -53,31 +90,31 @@ export function useWebSocket(
       };
       ws.onmessage = async (e) => {
         if (disposed) return;
-        let data: Record<string, any>;
+        let payload: Record<string, unknown> & { type: string };
         try {
-          data = JSON.parse(e.data);
+          payload = JSON.parse(e.data);
         } catch {
           return;
         }
-        if (!data || typeof data.type !== "string") return;
-        if (data.is_group && data.type.startsWith("call:")) {
-          const action = data.type.slice("call:".length);
+        if (!payload || typeof payload.type !== "string") return;
+        if (payload.is_group && payload.type.startsWith("call:")) {
+          const action = payload.type.slice("call:".length);
           if (["offer", "answer", "ice"].includes(action))
             dispatchGroupCall({
-              ...data,
+              ...payload,
               type: "group_call:" + action,
             } as GroupCallSignal);
           else if (action === "room_state")
             dispatchGroupCall({
-              ...data,
+              ...payload,
               type: "group_call:state",
             } as GroupCallSignal);
           else if (["error", "busy", "room_full"].includes(action))
             dispatchGroupCall({
-              ...data,
+              ...payload,
               type: "group_call:error",
             } as GroupCallSignal);
-          else if (data.call_type === "video") {
+          else if (payload.call_type === "video") {
             const rosterType = {
               group_started: "group_call:started",
               group_update: "group_call:update",
@@ -85,30 +122,31 @@ export function useWebSocket(
             }[action];
             if (rosterType)
               dispatchGroupCall({
-                ...data,
+                ...payload,
                 type: rosterType,
               } as GroupCallSignal);
           }
           return;
         }
-        if (data.type.startsWith("group_call:")) {
+        if (payload.type.startsWith("group_call:")) {
           if (
-            data.call_type === "video" &&
+            payload.call_type === "video" &&
             [
               "group_call:started",
               "group_call:participant_joined",
               "group_call:participant_left",
               "group_call:ended",
-            ].includes(data.type)
+            ].includes(payload.type)
           )
             return;
-          dispatchGroupCall(data as GroupCallSignal);
+          dispatchGroupCall(payload as unknown as GroupCallSignal);
           return;
         }
-        if (data.type.startsWith("call:")) {
-          dispatchCall(data as CallSignal);
+        if (payload.type.startsWith("call:")) {
+          dispatchCall(payload as unknown as CallSignal);
           return;
         }
+        const data = payload as unknown as ChatEvent;
         const state = useChatStore.getState();
         if (data.type === "error") {
           state.setToast(data.message);
@@ -158,7 +196,7 @@ export function useWebSocket(
           return;
         }
         if (data.type === "group:updated" && data.conversation) {
-          const chat = data.conversation as Omit<Conversation, "unread_count">;
+          const chat = data.conversation;
           const isNew = !state.conversations.some(
             (item) => item.id === chat.id,
           );
@@ -196,7 +234,7 @@ export function useWebSocket(
           return;
         }
         if (data.type === "message:new") {
-          const msg = data.message as Message;
+          const msg = data.message;
           if (state.groupChanges[msg.conversation_id]?.removed) return;
           state.addMessage(msg);
           if (!state.conversations.some((c) => c.id === msg.conversation_id)) {
