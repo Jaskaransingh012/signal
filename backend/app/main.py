@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,17 +12,20 @@ from app.core.config import ALLOWED_ORIGINS, DEMO_MODE, PRODUCTION, UPLOAD_DIR
 from app.core.database import SessionLocal, engine
 from app.core.group_call_schema import ensure_sqlite_call_schema
 from app.core.logging_filters import configure_logs
+from app.core.message_schema import ensure_sqlite_message_schema
 from app.core.rate_limit import allowed
 from app.core.seed import seed, seed_calls, seed_media
 from app.models import User
 from app.routers import auth, calls, contacts, conversations, messages, ws
 from app.services.call_manager import recover_calls
+from app.services.expiration_worker import expiration_worker
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     configure_logs()
     ensure_sqlite_call_schema(engine)
+    ensure_sqlite_message_schema(engine)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     with SessionLocal.begin() as db:
         db.execute(update(User).where(User.is_online.is_(True)).values(is_online=False))
@@ -31,9 +35,13 @@ async def lifespan(_: FastAPI):
         if DEMO_MODE:
             seed_calls(db)
             seed_media(db, UPLOAD_DIR)
+    worker = asyncio.create_task(expiration_worker())
     try:
         yield
     finally:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
         engine.dispose()
 
 

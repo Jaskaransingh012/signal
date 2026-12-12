@@ -3,12 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createCallAudio } from "@/lib/callAudio";
 import { callIceServers } from "@/lib/calls";
+import {
+  answerCamera,
+  cameraTrack,
+  captureCallMedia,
+  enableCamera,
+  offerCamera,
+} from "@/lib/callMedia";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useCallStore } from "@/store/useCallStore";
 import { useChatStore } from "@/store/useChatStore";
 import type {
   ActiveGroupCall,
   ActiveGroupCallSummary,
+  CallType,
   GroupCallSignal,
   GroupParticipant,
   GroupParticipantView,
@@ -28,6 +36,9 @@ type MeshPeer = {
 type MeshSession = {
   requestId: string;
   conversationId: string;
+  callType: CallType;
+  unified: boolean;
+  updatingCamera?: boolean;
   callId?: string;
   self?: GroupParticipant;
   local?: MediaStream;
@@ -50,6 +61,9 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
   const dismissed = useRef(new Map<string, string>());
   const players = useRef(new Map<string, HTMLAudioElement>());
   const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(
+    () => new Map(),
+  );
+  const [remoteVideos, setRemoteVideos] = useState<Map<string, MediaStream>>(
     () => new Map(),
   );
 
@@ -91,13 +105,19 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     }
     players.current.clear();
     setRemoteStreams(new Map());
+    setRemoteVideos(new Map());
     patch({ groupSession: null, groupParticipants: {} });
     hidePrompt();
   }
 
   function leave(message?: string) {
     const call = session.current;
-    if (call?.callId) send({ type: "group_call:leave", call_id: call.callId });
+    if (call?.callId)
+      send({
+        type: call.unified ? "call:group_leave" : "group_call:leave",
+        call_id: call.callId,
+        participant_id: call.self?.participant_id,
+      });
     release();
     if (message) toast(message);
   }
@@ -161,6 +181,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     conversationId: string,
     name: string,
     room?: ActiveGroupCallSummary,
+    callType: CallType = "voice",
   ) {
     if (directBusy() || session.current) {
       if (session.current?.conversationId === conversationId)
@@ -188,6 +209,8 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     const call: MeshSession = {
       requestId: crypto.randomUUID(),
       conversationId,
+      callType: room?.call_type ?? callType,
+      unified: (room?.call_type ?? callType) === "video",
       peers: new Map(),
       retired: new Set(),
       pendingSignals: [],
@@ -201,6 +224,9 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
         minimized: false,
         muted: false,
         audioBlocked: false,
+        callType: call.callType,
+        isVideoOff: true,
+        localVideo: null,
       },
     });
     try {
@@ -217,12 +243,9 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       // The call can run without Web Audio metering.
     }
     try {
-      const local = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+      const local = await captureCallMedia(call.callType, () => {
+        if (session.current === call)
+          toast("Camera unavailable — using audio only");
       });
       if (session.current !== call) {
         local.getTracks().forEach((track) => track.stop());
@@ -234,6 +257,9 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       track.onended = () => {
         if (session.current === call) leave("Microphone disconnected.");
       };
+      const video = cameraTrack(local);
+      updateGroupCamera(call, !video, false);
+      watchCamera(call);
     } catch (error) {
       if (session.current === call) {
         release();
@@ -246,10 +272,18 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       return;
     }
     const sent = send({
-      type: room ? "group_call:join" : "group_call:start",
+      type: call.unified
+        ? room
+          ? "call:group_join"
+          : "call:group_start"
+        : room
+          ? "group_call:join"
+          : "group_call:start",
       conversation_id: conversationId,
       call_id: room?.call_id,
       request_id: call.requestId,
+      call_type: call.callType,
+      is_video_off: view().groupSession?.isVideoOff,
     });
     if (!sent) {
       release();
@@ -278,7 +312,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     )
       return;
     send({
-      type: "group_call:" + type,
+      type: (call.unified ? "call:" : "group_call:") + type,
       call_id: call.callId,
       target_user_id: peer.participant.user_id,
       target_participant_id: peer.participant.participant_id,
@@ -298,11 +332,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
         return peer;
       if (peer.participant.joined_at >= participant.joined_at) return null;
       retirePeer(call, peer);
-      setRemoteStreams((streams) => {
-        const remaining = new Map(streams);
-        remaining.delete(participant.user_id);
-        return remaining;
-      });
+      removeRemote([participant.user_id]);
     }
     const entry: MeshPeer = {
       participant,
@@ -321,6 +351,16 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     call.peers.delete(peer.participant.user_id);
   }
 
+  function removeRemote(users: string[]) {
+    const remove = (streams: Map<string, MediaStream>) => {
+      const remaining = new Map(streams);
+      users.forEach((id) => remaining.delete(id));
+      return remaining;
+    };
+    setRemoteStreams(remove);
+    setRemoteVideos(remove);
+  }
+
   function connectPeer(call: MeshSession, peer: MeshPeer) {
     if (peer.pc) return peer.pc;
     const pc = new RTCPeerConnection({ iceServers: callIceServers() });
@@ -336,9 +376,13 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       if (isCurrent())
         updateParticipant(user, { connection_state: pc.connectionState });
     };
-    pc.ontrack = ({ streams, track }) => {
-      if (!isCurrent() || track.kind !== "audio") return;
-      const stream = streams[0] ?? new MediaStream([track]);
+    pc.ontrack = ({ track }) => {
+      if (!isCurrent()) return;
+      const stream = new MediaStream([track]);
+      if (track.kind === "video") {
+        setRemoteVideos((previous) => new Map(previous).set(user, stream));
+        return;
+      }
       monitor(call, peer.participant.participant_id, stream);
       setRemoteStreams((previous) => new Map(previous).set(user, stream));
     };
@@ -357,6 +401,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     )
       return;
     closePeer(call, peer);
+    removeRemote([peer.participant.user_id]);
     updateParticipant(peer.participant.user_id, {
       connection_state: "failed",
       is_speaking: false,
@@ -368,6 +413,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     if (!peer || peer.pc || session.current !== call) return;
     try {
       const pc = connectPeer(call, peer);
+      if (call.callType === "video") offerCamera(pc, call.local);
       await pc.setLocalDescription(await pc.createOffer());
       if (pc.localDescription)
         sendPeer(call, peer, "offer", { sdp: pc.localDescription.sdp });
@@ -421,6 +467,12 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
         session.current === call &&
         call.peers.get(event.from_user_id) === peer
       ) {
+        if (call.callType === "video") await answerCamera(pc, call.local);
+        if (
+          session.current !== call ||
+          call.peers.get(event.from_user_id) !== peer
+        )
+          return;
         await pc.setLocalDescription(await pc.createAnswer());
         if (pc.localDescription)
           sendPeer(call, peer, "answer", { sdp: pc.localDescription.sdp });
@@ -482,12 +534,7 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       if (next[person.user_id]?.participant_id !== person.participant_id)
         call.retired.add(person.participant_id);
     }
-    if (removed.length)
-      setRemoteStreams((streams) => {
-        const remaining = new Map(streams);
-        for (const user of removed) remaining.delete(user);
-        return remaining;
-      });
+    if (removed.length) removeRemote(removed);
     patch({ groupParticipants: next });
   }
 
@@ -559,11 +606,20 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
       clearTimeout(call.timer);
       call.callId = event.call_id;
       call.self = self;
+      call.callType = event.call_type;
+      if (call.callType === "voice" && call.local?.getVideoTracks().length) {
+        for (const track of call.local.getVideoTracks()) {
+          track.stop();
+          call.local.removeTrack(track);
+        }
+        updateGroupCamera(call, true);
+      }
       patch((s) => ({
         groupSession: s.groupSession && {
           ...s.groupSession,
           name: event.conversation_name,
           startedAt: event.started_at,
+          callType: event.call_type,
         },
       }));
       if (call.local) monitor(call, self.participant_id, call.local);
@@ -622,10 +678,67 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     track.enabled = !track.enabled;
     patch({ groupSession: { ...group, muted: !track.enabled } });
     send({
-      type: "group_call:mute_state",
+      type: call.unified ? "call:media_state" : "group_call:mute_state",
       call_id: call.callId,
       is_muted: !track.enabled,
     });
+  }
+
+  function updateGroupCamera(call: MeshSession, off: boolean, relay = true) {
+    patch((s) => ({
+      groupSession: s.groupSession && {
+        ...s.groupSession,
+        isVideoOff: off,
+        localVideo: off ? null : (call.local ?? null),
+      },
+    }));
+    if (relay && call.callId)
+      send({
+        type: call.unified ? "call:media_state" : "group_call:media_state",
+        call_id: call.callId,
+        is_video_off: off,
+      });
+  }
+
+  function watchCamera(call: MeshSession) {
+    const track = cameraTrack(call.local);
+    if (track)
+      track.onended = () => {
+        if (session.current === call) updateGroupCamera(call, true);
+      };
+  }
+
+  async function toggleVideo() {
+    const call = session.current;
+    if (
+      !call?.callId ||
+      !call.local ||
+      call.callType !== "video" ||
+      call.updatingCamera
+    )
+      return;
+    const track = cameraTrack(call.local);
+    if (!view().groupSession?.isVideoOff && track) {
+      track.enabled = false;
+      updateGroupCamera(call, true);
+      return;
+    }
+    call.updatingCamera = true;
+    try {
+      const pcs = () =>
+        [...call.peers.values()].flatMap(({ pc }) =>
+          pc && pc.connectionState !== "closed" ? [pc] : [],
+        );
+      if (await enableCamera(call.local, pcs, () => session.current === call)) {
+        watchCamera(call);
+        updateGroupCamera(call, false);
+      }
+    } catch {
+      if (session.current === call)
+        toast("Camera unavailable — using audio only");
+    } finally {
+      call.updatingCamera = false;
+    }
   }
 
   const audioBlocked = useCallback(() => {
@@ -659,8 +772,10 @@ export function useGroupVoiceCall(send: Transport, directBusy: () => boolean) {
     disconnected,
     onSignal,
     toggleMute,
+    toggleVideo,
     isBusy: () => session.current !== null,
     remoteStreams,
+    remoteVideos,
     players,
     audioBlocked,
     enableAudio,

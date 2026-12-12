@@ -15,10 +15,20 @@ from app.models import (
     User,
     now,
 )
+from app.schemas import ReactionUpdate
 from app.services.chat import member_or_403, message_dict
 from app.services.media_service import save
 from app.services.media_service import target as media_target
 from app.services.media_service import waveform as media_waveform
+from app.services.message_state import (
+    conversation_users,
+    expired,
+    message_details,
+    stamp_message,
+    toggle_message_reaction,
+    validate_reply,
+    visible_message,
+)
 from app.services.receipts import advance, notify
 from app.services.ws_manager import manager
 
@@ -34,7 +44,7 @@ def messages(
     db: Session = Depends(get_db),
 ):
     member_or_403(db, chat_id, user.id)
-    query = select(Message).where(Message.conversation_id == chat_id)
+    query = select(Message).where(Message.conversation_id == chat_id, visible_message())
     if before:
         cursor = db.get(Message, before)
         if not cursor or cursor.conversation_id != chat_id:
@@ -70,15 +80,30 @@ def messages(
     attachments: dict[str, list[MessageAttachment]] = {}
     for item in attachment_rows:
         attachments.setdefault(item.message_id, []).append(item)
+    details = message_details(db, rows)
     return [
         message_dict(
             db,
             msg,
             statuses.get(msg.id, []),
             attachments.get(msg.id, []),
+            details[msg.id],
         )
         for msg in rows
     ]
+
+
+@router.post("/{chat_id}/messages/{message_id}/reactions")
+async def react(
+    chat_id: str,
+    message_id: str,
+    body: ReactionUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    event = toggle_message_reaction(db, user, chat_id, message_id, body.emoji)
+    await manager.broadcast(conversation_users(db, chat_id), event)
+    return event
 
 
 @router.post("/{chat_id}/read")
@@ -101,6 +126,7 @@ async def upload_media(
     duration_ms: int | None = Form(None),
     waveform: str | None = Form(None),
     client_temp_id: str | None = Form(None),
+    reply_to_message_id: str | None = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     limits: SlidingWindow = Depends(get_limiter),
@@ -120,6 +146,7 @@ async def upload_media(
     elif duration_ms is not None:
         raise HTTPException(400, "Duration only applies to voice notes")
     normalized_waveform = media_waveform(waveform, attachment_type)
+    validate_reply(db, chat_id, reply_to_message_id)
     if client_temp_id:
         existing = db.scalar(
             select(Message).where(
@@ -129,16 +156,25 @@ async def upload_media(
             )
         )
         if existing:
+            if expired(existing):
+                raise HTTPException(404, "Message unavailable")
             return message_dict(db, existing)
+    db.rollback()
     key, name, mime, size = await save(file, attachment_type)
     try:
+        member_or_403(db, chat_id, user.id)
+        validate_reply(db, chat_id, reply_to_message_id)
+        chat = db.get(Conversation, chat_id)
         message = Message(
             conversation_id=chat_id,
             sender_id=user.id,
             content=content.strip(),
             message_type=attachment_type,
             client_temp_id=client_temp_id,
+            reply_to_message_id=reply_to_message_id,
+            is_reply=reply_to_message_id is not None,
         )
+        stamp_message(message, chat.disappearing_timer_seconds)
         db.add(message)
         db.flush()
         db.add(
@@ -169,7 +205,7 @@ async def upload_media(
                         status="delivered" if peer in manager.connections else "sent",
                     )
                 )
-        db.get(Conversation, chat_id).updated_at = now()
+        chat.updated_at = now()
         db.commit()
     except BaseException:
         db.rollback()
@@ -191,7 +227,7 @@ def get_attachment(
     if not attachment:
         raise HTTPException(404, "Attachment not found")
     message = db.get(Message, attachment.message_id)
-    if not message:
+    if not message or expired(message):
         raise HTTPException(404, "Attachment not found")
     member_or_403(db, message.conversation_id, user.id)
     path = media_target(attachment.storage_key)
@@ -209,6 +245,8 @@ def get_attachment(
         headers={
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'",
-            "Cache-Control": "private, max-age=3600",
+            "Cache-Control": "private, no-store"
+            if message.expires_at
+            else "private, max-age=3600",
         },
     )

@@ -1,15 +1,4 @@
-{$CHAT_HOST} {
-    header Strict-Transport-Security "max-age=31536000"
-    request_body {
-        max_size 32KB
-    }
-    @backend path /api/* /ws
-    handle @backend {
-        reverse_proxy api:8000
-    }
-    handle {
-        reverse_proxy web:3000 {
-            header_up -Cookie
-        }
-    }
+{$API_DOMAIN} {
+    encode gzip
+    reverse_proxy backend:8000
 }

@@ -14,7 +14,7 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 alembic upgrade head
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --ws-max-size 65536 --reload
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --ws-max-size 147456 --reload
 ```
 
 In another terminal run
@@ -42,7 +42,7 @@ For an unversioned legacy signal.db, keep a backup and use a fresh database. An 
 export DATABASE_URL="sqlite:///./evaluation-$(date +%s).db"
 export DEMO_MODE=true
 alembic upgrade head
-uvicorn app.main:app --port 8000 --ws-max-size 65536
+uvicorn app.main:app --port 8000 --ws-max-size 147456
 ```
 
 ## Authentication & Security Architecture
@@ -107,7 +107,7 @@ Use separate databases and secrets for evaluation and live deployments. Set thes
 Use backend as the Render web service root and Python 3.12. Build with `pip install -r requirements.txt`. Run `alembic upgrade head` as a pre-deploy command or chain it before the start command. Set the readiness path to /ready.
 
 ```sh
-uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --ws-max-size 65536 --no-access-log
+uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --ws-max-size 147456 --no-access-log
 ```
 
 Use frontend as the Vercel root and the Next.js preset. Build with `npm run build`. Leave server secrets on Render. After deployment, test two distinct browser profiles over HTTPS and WSS, including reload, sign-out and device revocation. Confirm client IP attribution through the hosting proxy. For same-origin deployments omit NEXT_PUBLIC_API_URL and forward /api/* and /ws to FastAPI.
@@ -155,9 +155,26 @@ npm test
 
 For installed Chrome use `CHROME_CHANNEL=chrome npm test`. Add `E2E_PRODUCTION=1` to exercise the optimized Next.js build. Browser tests use separate loopback origins on ports 3137 and 8137 and a temporary SQLite database. [CI](.github/workflows/checks.yml) also checks migrations and production-mode auth on disposable PostgreSQL with a mocked delivery service. The smoke test creates accounts and messages. Run it only on an empty test database.
 
-## Optional single-host deployment
+## AWS EC2 backend and Amplify frontend
 
-[Compose](compose.yaml) runs migrations, one API worker, Next.js and a [Caddy HTTPS proxy](Caddyfile). Supply an external PostgreSQL database. Only Caddy publishes ports. Point DNS at the host and open ports 80 and 443. Check that 172.30.42.0/24 does not overlap the host network. Only the proxy IP is trusted for forwarded addresses.
+In the EC2 checkout, set `API_DOMAIN` in the root `.env` to the public API hostname, such as `api.example.com` or `203-0-113-10.sslip.io`. Point the hostname at EC2 and allow inbound TCP ports 80 and 443 for Caddy. Set `NEXT_PUBLIC_API_URL=https://<API_DOMAIN>` in Amplify before building from `frontend/`.
+
+Copy [backend/.env.example](backend/.env.example) to `backend/.env`. Use `ENVIRONMENT=development` and `DEMO_MODE=true` for the SQLite demo, set a persistent `SECRET_KEY` with `openssl rand -hex 48`, and set `ALLOWED_ORIGINS` to the deployed HTTPS frontend origin. For multiple origins, use a comma-separated list of full origins with no trailing slash. Compose sets `DATABASE_URL=sqlite:////app/data/signal.db` and `UPLOAD_DIR=/app/uploads` inside the container.
+
+Start and verify the stack from the root of the EC2 checkout:
+
+```sh
+docker compose -f docker-compose.yml up -d --build --wait
+curl -fsS "https://<API_DOMAIN>/health"
+```
+
+The explicit `-f docker-compose.yml` selects the EC2 stack. Keep the same Compose project name across deploys to reuse the database, uploads, and certificate volumes.
+
+The [AWS workflow](.github/workflows/ci-cd.yml) expects the EC2 checkout at `~/signal-messenger-clone` on `main`, with permission to fetch GitHub and run Docker. Configure GitHub Actions secrets `EC2_HOST` (EC2 host), `EC2_USER` (SSH user), `EC2_SSH_KEY` (private key for that user), and `API_HEALTH_URL` (full HTTPS URL ending in `/health`). Pushes to `main` deploy the tested commit after both CI jobs pass.
+
+## Optional single-host PostgreSQL deployment
+
+[Compose](compose.yaml) runs migrations, one API worker, Next.js and a [Caddy HTTPS proxy](Caddyfile.postgres). Supply an external PostgreSQL database. Only Caddy publishes ports. Point DNS at the host and open ports 80 and 443. Check that 172.30.42.0/24 does not overlap the host network. Only the proxy IP is trusted for forwarded addresses.
 
 Set CHAT_HOST to the bare DNS name and provide DATABASE_URL, SECRET_KEY, DEMO_MODE and delivery settings as described above. Use a narrowly scoped database role, encrypted storage and verified TLS. Make the CA file available to both backend containers if required. In staging run
 
@@ -204,6 +221,76 @@ Upload validation reads in 64 KB chunks, checks magic bytes, rejects SVG, HTML a
 
 Local tests can use the demo Alice and Bob chat. Drag a PNG onto Alice's chat, add a caption, and check Bob's live bubble. Choose a PDF and download it from Bob's chat. Record a short note, cancel one recording, and send another. Confirm the browser microphone indicator switches off immediately after each action. The backend media security suite and browser upload test cover the upload path. Run `alembic upgrade head` before starting an existing database.
 
+## Reactions
+
+Hover over a message or tab to its actions to open the quick emoji picker. The **+** button shows more emoji. Each person can leave one reaction per message. Selecting the same emoji removes it, and selecting another replaces it. The reaction pills show counts and highlight your choice. Use **Who reacted** to filter the list by emoji or remove your reaction.
+
+## Quoted replies
+
+Choose **Reply to message** from the message actions. The composer shows the sender and a text or attachment preview. The reply button works on text, photos, files, and voice notes. Select the quote in a sent reply to jump to the original in the loaded timeline. If that part of the conversation has scrolled out of the loaded history, load older messages first. An expired original leaves an unavailable placeholder with no sender name, text, or attachment preview.
+
+## Disappearing messages
+
+Open **Chat info** to choose Off, 30 seconds, 5 minutes, 1 hour, 1 day, or 1 week. Either participant can change a direct chat. Group admins can change group timers. Changes are announced in the chat and apply to messages sent after the change. Existing messages keep their original deadline.
+
+The server enforces deadlines on history, unread counts, and attachment reads. Each five-second cleanup sweep deletes expired messages and their uploaded files, then notifies connected members. The browser also removes expired messages locally and revokes cached media URLs. Files already saved outside the app remain with the recipient.
+
+Run `alembic upgrade head` before deploying. Revision `04e7ade3156b` adds the message-polish schema. Local SQLite startup can apply it in place. A reset is unnecessary. The default file is `backend/messenger.db`; check `DATABASE_URL` before resetting any disposable demo database. New demo databases start with the timer Off and include sample reactions and a quote.
+
+```mermaid
+erDiagram
+    conversations ||--o{ messages : contains
+    messages o|--o{ messages : quoted_by
+    messages ||--o{ message_reactions : receives
+    messages ||--o{ message_receipts : tracks
+    messages ||--o{ message_attachments : includes
+    users ||--o{ message_reactions : adds
+    conversations {
+        string id PK
+        int disappearing_timer_seconds "nullable"
+    }
+    messages {
+        string id PK
+        string conversation_id FK
+        string reply_to_message_id FK "nullable, SET NULL on delete"
+        boolean is_reply "preserves the placeholder"
+        datetime expires_at "nullable, indexed"
+    }
+    message_reactions {
+        string id PK
+        string message_id FK
+        string user_id FK
+        string emoji
+        datetime created_at
+    }
+```
+
+`message_reactions` has a unique constraint on `(message_id, user_id)`. Deleting a message cascades to its reactions, receipts, and attachments.
+
+| Interface | Purpose |
+| --- | --- |
+| `POST /api/conversations/{id}/messages/{message_id}/reactions` | Toggle or replace a reaction with `{ "emoji": "👍" }`. |
+| `PATCH /api/conversations/{id}/disappearing-timer` | Change the timer with `{ "timer_seconds": 30 }` or `null` for Off. |
+| `POST /api/conversations/{id}/messages/media` | Accepts an optional multipart `reply_to_message_id`. |
+| WS `message:send` | Accepts optional `reply_to_message_id`. |
+| WS `message:react` → `message:reaction_updated` | Toggles a reaction and broadcasts the updated list. |
+| WS `conversation:timer_updated`, `messages:expired` | Publishes timer changes and IDs of removed messages. |
+
+History, previews, and `message:new` share the same `reactions`, `reply_to`, and `expires_at` fields. Replies must reference an available message in the same conversation.
+
+## Keyboard shortcuts
+
+Use Cmd on macOS or Ctrl on Windows and Linux. Open the keyboard shortcuts panel in Settings or press **Cmd/Ctrl + /**. Outside fields, **?** also opens it.
+
+| Keys | Action |
+| --- | --- |
+| Cmd/Ctrl + K | Focus the conversation search. |
+| Alt + ↑ / ↓ | Move to the previous or next conversation. |
+| Esc | Close the top dialog, cancel a reply, close chat info, or clear search. |
+| Cmd/Ctrl + Shift + N | Start a new chat. |
+| Cmd/Ctrl + Shift + G | Create a group. |
+| Cmd/Ctrl + Shift + M | Toggle the mic during a direct or group call. |
+
 ## Voice calls
 
 Open a direct chat and select **Voice call**, or use **Call back** from the chat timeline or the **Calls** tab. During a call you can dock the controls and keep chatting. Incoming calls ring across the recipient's connected tabs. The first tab to accept owns the media session and the others dismiss their prompts. Unanswered calls time out after 35 seconds.
@@ -229,18 +316,18 @@ sequenceDiagram
     WS-->>B: call:ended and message:new
 ```
 
-The WebSocket carries authenticated JSON signaling and mute state. An invite resolves both people from direct-conversation membership. Each subsequent event checks the call ID, the sender's role, and the participating socket. SDP is capped at 32 KiB, ICE candidate objects at 4 KiB, and incoming WebSocket frames at 64 KiB. The browser queues remote ICE candidates during SDP negotiation and keeps the remote audio element mounted while the controls are docked. It requests echo cancellation, noise suppression, and automatic gain control for the microphone.
+The WebSocket carries authenticated JSON signaling and mute state. An invite resolves both people from direct-conversation membership. Each subsequent event checks the call ID, the sender's role, and the participating socket. Voice SDP is capped at 32 KiB, video SDP at 64 KiB, ICE candidate objects at 4 KiB, and WebSocket frames at 144 KiB to allow for JSON escaping. The browser queues remote ICE candidates during SDP negotiation and keeps the remote audio element mounted while the controls are docked. It requests echo cancellation, noise suppression, and automatic gain control for the microphone.
 
-WebRTC encrypts the audio in transit. The UI labels the Signal-style encryption indicator as simulated because peer identity relies on this app's authenticated signaling. The API stores call metadata and uses a single WebSocket worker for the in-memory active-call registry. Deploy the backend with one worker and one instance. Client signaling and call media require HTTPS in production, with localhost supported for development.
+WebRTC encrypts call media in transit, and peer identity relies on the app's authenticated signaling. The API stores call metadata and uses a single WebSocket worker for the in-memory active-call registry. Deploy the backend with one worker and one instance. Client signaling and call media require HTTPS in production, with localhost supported for development.
 
 Run `alembic upgrade head` before starting the new backend. Revision `91ca11a8d61f` adds `call_logs`.
 
 | Column | Purpose |
 | --- | --- |
 | `id` | UUID string primary key |
-| `conversation_id` | Indexed reference to the direct conversation |
-| `caller_id`, `callee_id` | Indexed references to the users |
-| `call_type` | `voice` |
+| `conversation_id` | Indexed reference to the conversation |
+| `caller_id`, `callee_id` | Indexed user references. `callee_id` is null for group calls. |
+| `call_type`, `is_group` | `voice` or `video`, plus the group scope flag |
 | `status` | `ringing`, `connected`, `completed`, `missed`, `declined`, `canceled`, or `busy` |
 | `started_at`, `answered_at`, `ended_at` | UTC timestamps, with answer and end nullable while a call is in progress |
 | `duration_seconds` | Whole seconds from acceptance to hangup, zero when unanswered |
@@ -259,14 +346,35 @@ The browser uses `stun:stun.l.google.com:19302` and `stun:stun1.l.google.com:193
 
 These variables are bundled into the browser client. Use relay credentials intended for client distribution and apply relay quotas. A production TURN setup can issue short-lived credentials through an authenticated endpoint.
 
-### Group voice calls
+### Direct and group video calls
 
-Any member can start a group call from the chat header. The same button joins the existing room when one is active. Other members can join from the prompt or banner, dismiss the prompt, and leave or rejoin while the room remains open. The last departure closes the room. A starter who has never had anyone join times out after 45 seconds. Chat cards and the Calls tab show completed or missed group calls with the number of distinct people who joined.
+Use the camera button in a direct or group chat to start video. The direct stage shows a mirrored self-preview that can swap with the main view or be hidden. A video recipient can accept with **Audio only**. If a device cannot open its camera, the browser retries with the microphone and shows a camera notice. Both video layouts switch to avatars when cameras are off. The docked preview leaves remote audio playing while you chat.
 
-Group audio uses a WebRTC mesh. Each new joiner creates one connection to every participant already in the room. Offers, answers, and per-peer ICE candidates travel as authenticated `group_call:*` WebSocket events between the two participating tabs. The server checks group membership and shares the one-call reservation with direct calls. Removing a group member or closing their participating socket evicts them from the room. The existing STUN and optional TURN configuration applies to both call modes. [WebRTC transport overview](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Protocols)
+Any group member can start a call. Either header button joins the existing room if one is active. Members can join from the prompt or live chat banner and leave or rejoin independently. The last departure closes the room and writes a history entry and timeline card. An unanswered legacy voice room times out after 45 seconds. The video stage supports grid and active-speaker spotlight layouts. Group history counts distinct participants even when someone rejoins.
 
-Set `MAX_GROUP_CALL_PARTICIPANTS` on the backend to change the room size. It defaults to **6**. The room registry is held by the single API worker and instance used for direct calls. Group summaries ship with `GET /api/conversations`, and `GET /api/conversations/{id}/active-call` provides the current roster to authenticated members.
+Group media uses a WebRTC mesh, which reuses the existing direct peer setup without a media server. Each newly joined browser offers to all existing participants, one peer connection and ICE queue per link.
 
-Alembic revision `e4c2b5a18d32` makes `call_logs.callee_id` nullable for group calls, adds `call_logs.is_group`, and creates `call_participants` with a row per join or declined invitation. Run `alembic upgrade head` before starting a deployed backend. Local SQLite startup can initialize an empty file or upgrade the group-call tables in an older database while preserving direct-call records.
+```mermaid
+graph LR
+    A[Alice] --- B[Bob]
+    B --- C[Maya]
+    C --- A
+```
 
-To try a three-person call locally, sign in as Alice, Bob, and Maya in separate browser profiles and open **Engineering Team**. Start from Alice's phone button, join from Bob's invitation, and dismiss Maya's invitation before joining from the chat banner. Speak and mute from each profile, minimize one view while continuing to talk, then leave and rejoin from that profile. After the last person leaves, open **Calls** and check the group timeline entry for three participants.
+The room cap is **6** and `MAX_GROUP_CALL_PARTICIPANTS` can lower it. Six participants means 15 peer connections across the room and up to five outgoing copies of each camera feed per participant. An SFU such as LiveKit or mediasoup would reduce upstream bandwidth and client load by having each participant publish to a media server.
+
+WebSockets carry JSON signaling. The single API worker owns the room registry and the shared direct/group busy reservation. The server checks membership and both participants' active sockets, stamps the sender identity, and caps video SDP at 64 KiB and ICE at 4 KiB. Closing the participating socket or removing someone from a group runs the same leave path. STUN and optional TURN apply to both modes.
+
+| Events | Role |
+| --- | --- |
+| `call:invite`, `call:accept`, `call:end` | Direct lifecycle. The invite defaults to `voice`. |
+| `call:group_start`, `call:group_join`, `call:group_leave` | Start, join, or leave a group room. |
+| `call:room_state`, `call:group_started`, `call:group_update` | Initial peer list for the joiner and live room state for the group. |
+| `call:participant_joined`, `call:participant_left`, `call:ended` | Participant lifecycle and room closure. |
+| `call:offer`, `call:answer`, `call:ice`, `call:media_state` | Targeted negotiation and camera/microphone state. Legacy voice events remain supported. |
+
+Group summaries ship with `GET /api/conversations`. The authenticated, membership-checked `GET /api/conversations/{id}/active-call` returns the live roster so the banner can recover after a reload. The `call_participants` table stores each join or declined invitation with a UUID, a cascading foreign key to `call_logs`, an indexed user ID, timestamps, and status.
+
+Run `alembic upgrade head` before starting a deployed backend. Revision `ab06cd34ef82` allows video in `call_logs`. Local SQLite startup repairs the old call schema in place, preserving call and participant history. Back up the file configured by `DATABASE_URL` before any manual reset. The default local file is `backend/messenger.db`. The EC2 Compose stack uses `signal.db` in its named volume.
+
+To try a three-person video call, sign in as Alice, Bob, and Maya in separate browser profiles and open **Engineering Team**. Start from Alice's camera button, join from Bob's invitation, and dismiss Maya's invitation before joining from the banner. Toggle a camera, switch to spotlight, and dock one view while talking. After the last person leaves, check the **Calls** tab for the video entry and three participants.

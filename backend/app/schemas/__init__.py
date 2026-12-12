@@ -69,11 +69,20 @@ class MessageSend(BaseModel):
     conversation_id: str
     content: str = Field(min_length=1, max_length=4000)
     client_temp_id: str | None = Field(default=None, min_length=1, max_length=100)
+    reply_to_message_id: str | None = Field(default=None, min_length=1, max_length=36)
 
     @field_validator("content", "conversation_id", mode="before")
     @classmethod
     def strip_text(cls, value: str) -> str:
         return value.strip() if isinstance(value, str) else value
+
+
+class ReactionUpdate(BaseModel):
+    emoji: str
+
+
+class TimerUpdate(BaseModel):
+    timer_seconds: int | None = Field(strict=True)
 
 
 Pin = Annotated[str, StringConstraints(pattern=r"^[0-9]{4,6}$")]

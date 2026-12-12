@@ -10,6 +10,7 @@ from app.models import (
     User,
 )
 from app.services.chat import message_dict, user_dict
+from app.services.message_state import message_details, visible_message
 
 
 def list_for_user(db: Session, user_id: str) -> list[dict]:
@@ -33,7 +34,7 @@ def list_for_user(db: Session, user_id: str) -> list[dict]:
     }
     latest_id = (
         select(Message.id)
-        .where(Message.conversation_id == Conversation.id)
+        .where(Message.conversation_id == Conversation.id, visible_message())
         .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(1)
         .scalar_subquery()
@@ -83,6 +84,7 @@ def list_for_user(db: Session, user_id: str) -> list[dict]:
             Message.conversation_id.in_(ids),
             MessageReceipt.user_id == user_id,
             MessageReceipt.status != "read",
+            visible_message(),
         )
         .group_by(Message.conversation_id)
     ).all()
@@ -91,6 +93,7 @@ def list_for_user(db: Session, user_id: str) -> list[dict]:
     for member in member_rows:
         by_chat[member.conversation_id].append(member)
     result = []
+    details = message_details(db, list(latest.values()))
     for chat in chats:
         members = by_chat[chat.id]
         other = next((users[m.user_id] for m in members if m.user_id != user_id), None)
@@ -101,6 +104,7 @@ def list_for_user(db: Session, user_id: str) -> list[dict]:
                 last,
                 receipt_by_message.get(last.id, []),
                 attachments_by_message.get(last.id, []),
+                details[last.id],
             )
             if last
             else None
@@ -118,6 +122,7 @@ def list_for_user(db: Session, user_id: str) -> list[dict]:
                 ],
                 "last_message": last_payload,
                 "unread_count": unread.get(chat.id, 0),
+                "disappearing_timer_seconds": chat.disappearing_timer_seconds,
             }
         )
     return result

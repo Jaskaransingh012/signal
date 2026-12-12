@@ -81,6 +81,7 @@ class Conversation(Base):
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now, index=True)
+    disappearing_timer_seconds: Mapped[int | None] = mapped_column()
 
 
 class ConversationMember(Base):
@@ -113,6 +114,28 @@ class Message(Base):
     message_type: Mapped[str] = mapped_column(String(10), default="text")
     client_temp_id: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now, index=True)
+    reply_to_message_id: Mapped[str | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"), index=True
+    )
+    is_reply: Mapped[bool] = mapped_column(default=False, server_default=false())
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), index=True)
+
+
+class MessageReaction(Base):
+    __tablename__ = "message_reactions"
+    __table_args__ = (
+        UniqueConstraint("message_id", "user_id"),
+        CheckConstraint("length(emoji) BETWEEN 1 AND 16"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    emoji: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
 
 
 class MessageReceipt(Base):
@@ -122,7 +145,9 @@ class MessageReceipt(Base):
         CheckConstraint("status IN ('sent', 'delivered', 'read')"),
     )
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
-    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), index=True)
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     status: Mapped[str] = mapped_column(String(10), default="sent")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
@@ -192,7 +217,7 @@ class MessageAttachment(Base):
 class CallLog(Base):
     __tablename__ = "call_logs"
     __table_args__ = (
-        CheckConstraint("call_type = 'voice'"),
+        CheckConstraint("call_type IN ('voice','video')", name="ck_call_logs_type"),
         CheckConstraint(
             "status IN ('ringing','connected','completed','missed','declined','canceled','busy')"
         ),

@@ -3,12 +3,13 @@ import type { User } from "@/types";
 export type CallStatus =
   "completed" | "missed" | "declined" | "canceled" | "busy";
 export type CallDirection = "incoming" | "outgoing";
+export type CallType = "voice" | "video";
 
 type CallHistoryBase = {
   id: string;
   conversation_id: string;
   direction: CallDirection;
-  call_type: "voice";
+  call_type: CallType;
   status: CallStatus;
   started_at: string;
   duration_seconds: number;
@@ -29,13 +30,18 @@ export type CallHistoryItem = CallHistoryBase &
 export type CallMessage = {
   call_id: string;
   caller_id: string;
+  call_type?: CallType;
   is_group?: boolean;
   participant_count?: number;
   status: CallStatus;
   duration_seconds: number;
 };
 
-type CallSignalBase = { call_id: string; conversation_id: string };
+type CallSignalBase = {
+  call_id: string;
+  conversation_id: string;
+  call_type?: CallType;
+};
 
 export type CallSignal =
   | (CallSignalBase & { type: "call:incoming"; caller: User })
@@ -48,7 +54,10 @@ export type CallSignal =
       type: "call:busy" | "call:unavailable";
       request_id: string | null;
     })
-  | (CallSignalBase & { type: "call:accepted" | "call:dismiss" })
+  | (CallSignalBase & {
+      type: "call:accepted" | "call:dismiss";
+      is_video_off?: boolean;
+    })
   | (CallSignalBase & {
       type: "call:ended";
       reason: CallStatus | "disconnected";
@@ -57,6 +66,11 @@ export type CallSignal =
   | (CallSignalBase & { type: "call:offer" | "call:answer"; sdp: string })
   | (CallSignalBase & { type: "call:ice"; candidate: RTCIceCandidateInit })
   | (CallSignalBase & { type: "call:mute_state"; is_muted: boolean })
+  | (CallSignalBase & {
+      type: "call:media_state";
+      is_muted?: boolean;
+      is_video_off?: boolean;
+    })
   | {
       type: "call:error";
       action: string;
@@ -76,6 +90,7 @@ export type GroupParticipant = GroupIdentity & {
   participant_id: string;
   joined_at: string;
   is_muted: boolean;
+  is_video_off: boolean;
 };
 
 export type ActiveGroupCallSummary = {
@@ -87,6 +102,8 @@ export type ActiveGroupCallSummary = {
   started_at: string;
   participant_count: number;
   revision: number;
+  call_type: CallType;
+  participants?: GroupParticipant[];
 };
 
 export type ActiveGroupCall = ActiveGroupCallSummary & {
@@ -114,6 +131,7 @@ export type GroupCallSignal =
         | "group_call:started"
         | "group_call:participant_joined"
         | "group_call:participant_left"
+        | "group_call:update"
         | "group_call:mute_state";
     })
   | (ActiveGroupCall & {

@@ -1,8 +1,9 @@
-import { Clock3, CheckCircle2, Loader2 } from "lucide-react";
+import { Clock3, CheckCircle2, Loader2, Timer } from "lucide-react";
 import { ImageAttachmentBubble } from "./ImageAttachmentBubble";
 import { FileAttachmentBubble } from "./FileAttachmentBubble";
 import { VoiceNoteBubble } from "./VoiceNoteBubble";
 import type { Message, User } from "@/types";
+import { pastDeadline, quotePreview } from "@/lib/messagePolish";
 
 export function MessageBubble({
   message,
@@ -10,15 +11,27 @@ export function MessageBubble({
   group,
   sender,
   compact,
+  now,
+  onJump,
 }: {
   message: Message;
   own: boolean;
   group: boolean;
   sender?: User;
   compact: boolean;
+  now: number;
+  onJump: (id: string) => void;
 }) {
   const sendingMedia =
     message.status === "sending" && message.message_type !== "text";
+  const quote = message.reply_to;
+  const quoteId =
+    quote && !quote.is_unavailable && !pastDeadline(quote.expires_at, now)
+      ? quote.id
+      : null;
+  const seconds = message.expires_at
+    ? Math.max(0, Math.ceil((Date.parse(message.expires_at) - now) / 1000))
+    : null;
 
   const checks =
     message.status === "unconfirmed" ? (
@@ -45,6 +58,14 @@ export function MessageBubble({
   const metaContent = (
     <>
       {sendingMedia && <Loader2 size={11} className="animate-spin" />}
+      {seconds !== null && (
+        <span
+          title={`Disappears in ${Math.floor(seconds / 60)}m ${seconds % 60}s`}
+          aria-label="Disappearing message"
+        >
+          <Timer size={12} />
+        </span>
+      )}
       <time>
         {new Date(message.created_at).toLocaleTimeString([], {
           hour: "numeric",
@@ -57,6 +78,7 @@ export function MessageBubble({
 
   const singleCaptionlessImage =
     !message.content &&
+    !quote &&
     message.attachments?.length === 1 &&
     message.attachments[0].attachment_type === "image";
 
@@ -65,7 +87,7 @@ export function MessageBubble({
       className={`flex ${own ? "justify-end" : "justify-start"} ${compact ? "mt-1" : "mt-3"}`}
     >
       <div
-        className={`max-w-[65%] break-words rounded-[18px] text-[14px] leading-[1.45] ${
+        className={`max-w-full break-words rounded-[18px] text-[14px] leading-[1.45] ${
           singleCaptionlessImage ? "p-1" : "px-3 py-2"
         } ${own ? "bg-[#2C6BED] text-white" : "bg-[#e9e9e9] text-[#1b1b1b]"} ${compact ? (own ? "rounded-tr-md" : "rounded-tl-md") : ""}`}
       >
@@ -76,6 +98,31 @@ export function MessageBubble({
           >
             {sender?.display_name}
           </div>
+        )}
+        {quote && (
+          <button
+            type="button"
+            disabled={!quoteId}
+            aria-label={
+              quoteId
+                ? "Jump to original message"
+                : "Original message disappeared"
+            }
+            aria-description={
+              quoteId
+                ? `${quote.sender_name}: ${quotePreview(quote)}`
+                : undefined
+            }
+            onClick={() => quoteId && onJump(quoteId)}
+            className={`mb-2 block w-full max-w-full rounded-lg border-l-[3px] px-2.5 py-1.5 text-left text-xs ${own ? "border-white/80 bg-white/15" : "border-[#2C6BED] bg-black/5"} ${quoteId ? "hover:brightness-90" : "italic opacity-80"}`}
+          >
+            {quoteId && (
+              <span className="block truncate font-semibold">
+                {quote.sender_name}
+              </span>
+            )}
+            <span className="block truncate">{quotePreview(quote)}</span>
+          </button>
         )}
         {singleCaptionlessImage ? (
           <ImageAttachmentBubble

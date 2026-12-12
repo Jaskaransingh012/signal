@@ -10,6 +10,35 @@ from sqlalchemy.engine import Connection, Engine
 SCOPE_CONSTRAINT = (
     "(is_group AND callee_id IS NULL) OR (NOT is_group AND callee_id IS NOT NULL)"
 )
+TYPE_CONSTRAINT = "call_type IN ('voice','video')"
+
+
+def upgrade_call_type(connection: Connection) -> None:
+    checks = sa.inspect(connection).get_check_constraints("call_logs")
+    if any(check["name"] == "ck_call_logs_type" for check in checks):
+        return
+    old = next(check for check in checks if "call_type" in check["sqltext"])
+    ops = Operations(MigrationContext.configure(connection))
+    if connection.dialect.name != "sqlite":
+        ops.drop_constraint(old["name"], "call_logs", type_="check")
+        ops.create_check_constraint("ck_call_logs_type", "call_logs", TYPE_CONSTRAINT)
+        return
+    # SQLite's batch rebuild drops the parent table and can cascade to its children.
+    connection.exec_driver_sql(
+        "CREATE TEMP TABLE video_call_participant_backup AS SELECT * FROM call_participants"
+    )
+    table = sa.Table("call_logs", sa.MetaData(), autoload_with=connection)
+    for constraint in list(table.constraints):
+        if isinstance(constraint, sa.CheckConstraint) and "call_type" in str(
+            constraint.sqltext
+        ):
+            table.constraints.remove(constraint)
+    with ops.batch_alter_table("call_logs", copy_from=table) as batch:
+        batch.create_check_constraint("ck_call_logs_type", TYPE_CONSTRAINT)
+    connection.exec_driver_sql(
+        "INSERT OR IGNORE INTO call_participants SELECT * FROM video_call_participant_backup"
+    )
+    connection.exec_driver_sql("DROP TABLE video_call_participant_backup")
 
 
 def upgrade_group_call_schema(connection: Connection) -> None:
@@ -78,18 +107,21 @@ def ensure_sqlite_call_schema(engine: Engine) -> None:
             columns = {
                 column["name"]: column for column in inspector.get_columns("call_logs")
             }
-            if (
+            checks = {
+                item["name"] for item in inspector.get_check_constraints("call_logs")
+            }
+            scope_ready = (
                 "is_group" in columns
                 and columns["callee_id"]["nullable"]
                 and "call_participants" in tables
-                and any(
-                    check["name"] == "ck_call_logs_scope"
-                    for check in inspector.get_check_constraints("call_logs")
-                )
-            ):
+                and "ck_call_logs_scope" in checks
+            )
+            if scope_ready and "ck_call_logs_type" in checks:
                 return
             connection.exec_driver_sql("BEGIN IMMEDIATE")
-            upgrade_group_call_schema(connection)
+            if not scope_ready:
+                upgrade_group_call_schema(connection)
+            upgrade_call_type(connection)
         elif not tables or "alembic_version" in tables:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))

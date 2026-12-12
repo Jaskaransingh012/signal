@@ -2,6 +2,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models import Message, MessageReceipt, now
+from app.services.message_state import visible_message
 from app.services.ws_manager import manager
 
 
@@ -9,16 +10,16 @@ def advance(
     db: Session, user_id: str, chat_id: str | None = None
 ) -> list[tuple[str, str, str]]:
     """Advance pending deliveries on connect or mark a conversation read."""
-    query = update(MessageReceipt).where(MessageReceipt.user_id == user_id)
+    messages = select(Message.id).where(visible_message())
+    if chat_id is not None:
+        messages = messages.where(Message.conversation_id == chat_id)
+    query = update(MessageReceipt).where(
+        MessageReceipt.user_id == user_id, MessageReceipt.message_id.in_(messages)
+    )
     if chat_id is None:
         query = query.where(MessageReceipt.status == "sent").values(status="delivered")
     else:
-        query = query.where(
-            MessageReceipt.status != "read",
-            MessageReceipt.message_id.in_(
-                select(Message.id).where(Message.conversation_id == chat_id)
-            ),
-        ).values(status="read")
+        query = query.where(MessageReceipt.status != "read").values(status="read")
     ids = list(
         db.scalars(query.values(updated_at=now()).returning(MessageReceipt.message_id))
     )

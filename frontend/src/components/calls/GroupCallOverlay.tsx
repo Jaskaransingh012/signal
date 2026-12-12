@@ -8,12 +8,17 @@ import {
   Minimize2,
   PhoneOff,
   UsersRound,
+  Video,
+  VideoOff,
+  LayoutGrid,
+  GalleryHorizontal,
 } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { callClock } from "@/lib/calls";
 import { useCallStore } from "@/store/useCallStore";
 import type { User } from "@/types";
 import type { ActiveGroupCallSummary } from "@/types/calls";
+import { VideoTile } from "./VideoTile";
 
 export function IncomingGroupCallPrompt({
   room,
@@ -31,12 +36,16 @@ export function IncomingGroupCallPrompt({
       className="fixed inset-x-0 top-5 z-50 mx-auto flex w-fit max-w-[calc(100vw-2rem)] items-center gap-4 rounded-2xl border border-white/15 bg-[#242528] p-4 text-white shadow-2xl"
     >
       <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#2C6BED]">
-        <UsersRound size={22} />
+        {room.call_type === "video" ? (
+          <Video size={22} />
+        ) : (
+          <UsersRound size={22} />
+        )}
       </span>
       <div className="min-w-0">
         <h2 className="truncate font-semibold">{room.conversation_name}</h2>
         <p className="text-xs text-zinc-300">
-          {room.starter_name} started a group voice call
+          {room.starter_name} started a group {room.call_type} call
         </p>
         <p className="mt-0.5 text-xs text-zinc-300">
           {people(room.participant_count)}
@@ -68,15 +77,20 @@ export function GroupCallOverlay({
   onMute,
   onLeave,
   onEnableAudio,
+  onCamera,
+  remoteVideos,
 }: {
   self: User;
   onMute: () => void;
   onLeave: () => void;
   onEnableAudio: () => void;
+  onCamera: () => void;
+  remoteVideos: Map<string, MediaStream>;
 }) {
   const room = useCallStore((s) => s.groupSession);
   const members = useCallStore((s) => s.groupParticipants);
   const [elapsed, setElapsed] = useState(0);
+  const [spotlight, setSpotlight] = useState(false);
   const startedAt = room?.startedAt;
   useEffect(() => {
     if (!startedAt) return;
@@ -90,6 +104,25 @@ export function GroupCallOverlay({
   }, [startedAt]);
   if (!room) return null;
   const participants = Object.values(members);
+  const video = room.callType === "video";
+  const featured =
+    participants.find(
+      (p) => p.user_id !== self.id && p.is_speaking && !p.is_muted,
+    ) ??
+    participants.find((p) => p.user_id !== self.id && !p.is_video_off) ??
+    participants.find((p) => p.user_id !== self.id) ??
+    participants[0];
+  const tileProps = (participant: (typeof participants)[number]) => {
+    const local = participant.user_id === self.id;
+    return {
+      user: participant,
+      stream: local ? room.localVideo : remoteVideos.get(participant.user_id),
+      isLocal: local,
+      isVideoOff: local ? room.isVideoOff : participant.is_video_off,
+      isMuted: local ? room.muted : participant.is_muted,
+      isSpeaking: participant.is_speaking,
+    };
+  };
   const status = room.startedAt
     ? `${people(participants.length)} · ${callClock(elapsed).padStart(5, "0")}`
     : "Joining…";
@@ -128,19 +161,38 @@ export function GroupCallOverlay({
       Enable group audio
     </button>
   );
+  const camera = video && (
+    <button
+      type="button"
+      title={room.isVideoOff ? "Turn group camera on" : "Turn group camera off"}
+      aria-pressed={!room.isVideoOff}
+      disabled={!startedAt}
+      onClick={onCamera}
+      className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40"
+    >
+      {room.isVideoOff ? <VideoOff size={18} /> : <Video size={18} />}
+    </button>
+  );
   if (room.minimized)
     return (
       <section
         aria-label="Group call mini-bar"
         className="fixed inset-x-0 top-3 z-50 mx-auto flex w-fit max-w-[calc(100vw-1rem)] items-center gap-2 rounded-full border border-white/10 bg-[#242528] px-3 py-1.5 text-white shadow-xl"
       >
-        <UsersRound size={19} className="text-[#8CB1FF]" />
+        {video && featured ? (
+          <div className="h-9 w-14 shrink-0">
+            <VideoTile {...tileProps(featured)} compact />
+          </div>
+        ) : (
+          <UsersRound size={19} className="text-[#8CB1FF]" />
+        )}
         <div className="min-w-0 max-w-60 px-1">
           <p className="truncate text-sm font-semibold">{room.name}</p>
           <p className="text-xs tabular-nums text-zinc-300">{status}</p>
         </div>
         {enable}
         {mute}
+        {camera}
         <button
           type="button"
           title="Expand group call"
@@ -151,6 +203,93 @@ export function GroupCallOverlay({
         </button>
         {leave}
       </section>
+    );
+  if (video)
+    return (
+      <div className="fixed inset-0 z-40 grid place-items-center bg-black/55 p-2 sm:p-5">
+        <section
+          role="dialog"
+          aria-label="Group video call"
+          className="flex h-[min(90dvh,820px)] w-full max-w-6xl flex-col gap-3 rounded-3xl border border-white/10 bg-[#1B1B1D] p-3 text-white shadow-2xl sm:p-5"
+        >
+          <header className="flex min-w-0 items-center gap-3">
+            <Video size={21} className="shrink-0 text-[#8CB1FF]" />
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate font-semibold">{room.name}</h2>
+              <p className="text-xs tabular-nums text-zinc-300">
+                {startedAt
+                  ? `${participants.length} in call · ${callClock(elapsed).padStart(5, "0")}`
+                  : "Joining…"}
+              </p>
+            </div>
+            <button
+              type="button"
+              title="Minimize group call"
+              onClick={() => minimize(true)}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full hover:bg-white/10"
+            >
+              <Minimize2 size={18} />
+            </button>
+          </header>
+          {spotlight && featured ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div className="min-h-0 flex-1">
+                <VideoTile {...tileProps(featured)} />
+              </div>
+              {participants.length > 1 && (
+                <div className="flex h-20 shrink-0 justify-center gap-2 overflow-x-auto">
+                  {participants
+                    .filter((p) => p !== featured)
+                    .map((participant) => (
+                      <div
+                        className="h-full w-24 shrink-0 sm:w-36"
+                        key={participant.participant_id}
+                      >
+                        <VideoTile {...tileProps(participant)} />
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              className={`grid min-h-0 flex-1 gap-2 ${participants.length > 4 ? "grid-cols-2 grid-rows-3 sm:grid-cols-3 sm:grid-rows-2" : participants.length > 2 ? "grid-cols-2 grid-rows-2" : participants.length === 2 ? "grid-cols-1 grid-rows-2 sm:grid-cols-2 sm:grid-rows-1" : "mx-auto w-full max-w-2xl grid-cols-1 grid-rows-1"}`}
+            >
+              {participants.map((participant) => (
+                <VideoTile
+                  key={participant.participant_id}
+                  {...tileProps(participant)}
+                />
+              ))}
+            </div>
+          )}
+          {participants.length < 2 && startedAt && (
+            <p className="text-center text-sm text-zinc-300">
+              Waiting for others to join…
+            </p>
+          )}
+          <footer className="flex justify-center gap-3">
+            {enable}
+            {mute}
+            {camera}
+            <button
+              type="button"
+              title={spotlight ? "Switch to grid" : "Switch to spotlight"}
+              aria-pressed={spotlight}
+              disabled={participants.length < 2}
+              onClick={() => setSpotlight(!spotlight)}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40"
+            >
+              {spotlight ? (
+                <LayoutGrid size={18} />
+              ) : (
+                <GalleryHorizontal size={18} />
+              )}
+            </button>
+            {leave}
+          </footer>
+        </section>
+      </div>
     );
   return (
     <div className="fixed inset-0 z-40 grid place-items-center bg-black/45 p-4">

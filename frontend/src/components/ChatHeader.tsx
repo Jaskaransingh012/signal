@@ -1,8 +1,10 @@
 "use client";
-import { Search, Info, Phone, Video, UsersRound } from "lucide-react";
+import { Search, Info, Phone, Timer, Video } from "lucide-react";
+import { timerBadge } from "@/lib/messagePolish";
 import type { Conversation, User } from "@/types";
 import type { ActiveGroupCallSummary } from "@/types/calls";
 import { Avatar } from "./Avatar";
+import { GroupActiveCallBanner } from "./calls/GroupActiveCallBanner";
 export function ChatHeader({
   chat,
   user,
@@ -25,6 +27,7 @@ export function ChatHeader({
   joinedGroupCall?: boolean;
 }) {
   const other = chat.members.find((m) => m.id !== user.id) || chat.members[0];
+  const timer = timerBadge(chat.disappearing_timer_seconds);
   const subtitle = typing
     ? "typing..."
     : chat.type === "group"
@@ -49,8 +52,18 @@ export function ChatHeader({
         />
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-semibold">{chat.name}</h2>
-          <p className={`text-xs ${typing ? "text-[#2C6BED]" : "text-[#777]"}`}>
+          <p
+            className={`flex items-center gap-2 text-xs ${typing ? "text-[#2C6BED]" : "text-[#777]"}`}
+          >
             {subtitle}
+            {timer && (
+              <span
+                title="Disappearing messages"
+                className="inline-flex items-center gap-0.5 text-[#2C6BED]"
+              >
+                <Timer size={12} /> {timer}
+              </span>
+            )}
           </p>
         </div>
         <div className="flex gap-5 text-[#555]">
@@ -68,26 +81,13 @@ export function ChatHeader({
           </button>
         </div>
       </header>
-      {activeGroupCall &&
-        !joinedGroupCall &&
-        activeGroupCall.participant_count > 0 && (
-          <div className="flex items-center gap-3 border-b border-[#dfe8ff] bg-[#f1f6ff] px-6 py-2 text-sm text-[#263b60]">
-            <UsersRound size={18} className="text-[#2C6BED]" />
-            <span className="flex-1">
-              Group call in progress · {activeGroupCall.participant_count}{" "}
-              {activeGroupCall.participant_count === 1
-                ? "participant"
-                : "participants"}
-            </span>
-            <button
-              type="button"
-              onClick={onVoiceCall}
-              className="rounded-full bg-[#2C6BED] px-4 py-1.5 font-semibold text-white hover:bg-[#1E5AD6]"
-            >
-              Join
-            </button>
-          </div>
-        )}
+      {activeGroupCall && (
+        <GroupActiveCallBanner
+          room={activeGroupCall}
+          joined={!!joinedGroupCall}
+          onJoin={onVoiceCall}
+        />
+      )}
     </>
   );
 }

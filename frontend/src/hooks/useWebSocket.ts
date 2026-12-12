@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
+import { expireCachedMessages } from "@/hooks/useMessageExpiration";
 import { API_URL, api } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
@@ -59,7 +60,48 @@ export function useWebSocket(
           return;
         }
         if (!data || typeof data.type !== "string") return;
+        if (data.is_group && data.type.startsWith("call:")) {
+          const action = data.type.slice("call:".length);
+          if (["offer", "answer", "ice"].includes(action))
+            dispatchGroupCall({
+              ...data,
+              type: "group_call:" + action,
+            } as GroupCallSignal);
+          else if (action === "room_state")
+            dispatchGroupCall({
+              ...data,
+              type: "group_call:state",
+            } as GroupCallSignal);
+          else if (["error", "busy", "room_full"].includes(action))
+            dispatchGroupCall({
+              ...data,
+              type: "group_call:error",
+            } as GroupCallSignal);
+          else if (data.call_type === "video") {
+            const rosterType = {
+              group_started: "group_call:started",
+              group_update: "group_call:update",
+              ended: "group_call:ended",
+            }[action];
+            if (rosterType)
+              dispatchGroupCall({
+                ...data,
+                type: rosterType,
+              } as GroupCallSignal);
+          }
+          return;
+        }
         if (data.type.startsWith("group_call:")) {
+          if (
+            data.call_type === "video" &&
+            [
+              "group_call:started",
+              "group_call:participant_joined",
+              "group_call:participant_left",
+              "group_call:ended",
+            ].includes(data.type)
+          )
+            return;
           dispatchGroupCall(data as GroupCallSignal);
           return;
         }
@@ -68,7 +110,53 @@ export function useWebSocket(
           return;
         }
         const state = useChatStore.getState();
-        if (data.type === "error") state.setToast(data.message);
+        if (data.type === "error") {
+          state.setToast(data.message);
+          if (data.client_temp_id && data.conversation_id)
+            state.removeMessage(data.conversation_id, data.client_temp_id);
+        }
+        if (data.type === "message:reaction_updated") {
+          state.updateReactions(
+            data.conversation_id,
+            data.message_id,
+            data.reactions,
+          );
+          return;
+        }
+        if (data.type === "conversation:timer_updated") {
+          state.setDisappearingTimer(
+            data.conversation_id,
+            data.disappearing_timer_seconds,
+          );
+          return;
+        }
+        if (data.type === "messages:expired") {
+          const id = data.conversation_id;
+          expireCachedMessages(id, data.message_ids);
+          const before = useChatStore
+            .getState()
+            .conversations.find((chat) => chat.id === id);
+          if (before)
+            void api
+              .conversations()
+              .then((chats) => {
+                if (disposed) return;
+                const fresh = chats.find((chat) => chat.id === id);
+                const latest = useChatStore.getState();
+                if (
+                  fresh &&
+                  latest.conversations.find((chat) => chat.id === id) === before
+                )
+                  latest.updateConversation({
+                    ...before,
+                    last_message: fresh.last_message,
+                    unread_count:
+                      latest.activeId === id ? 0 : fresh.unread_count,
+                  });
+              })
+              .catch(() => {});
+          return;
+        }
         if (data.type === "group:updated" && data.conversation) {
           const chat = data.conversation as Omit<Conversation, "unread_count">;
           const isNew = !state.conversations.some(

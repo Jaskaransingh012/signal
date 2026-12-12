@@ -3,11 +3,18 @@
 import { useEffect, useRef } from "react";
 import { callIceServers } from "@/lib/calls";
 import { createCallAudio } from "@/lib/callAudio";
+import {
+  answerCamera,
+  cameraTrack,
+  captureCallMedia,
+  enableCamera,
+  offerCamera,
+} from "@/lib/callMedia";
 import { useAuthStore } from "@/store/useAuthStore";
 import { initialCallView, useCallStore } from "@/store/useCallStore";
 import { useChatStore } from "@/store/useChatStore";
 import type { User } from "@/types";
-import type { CallDirection, CallSignal } from "@/types/calls";
+import type { CallDirection, CallSignal, CallType } from "@/types/calls";
 import { useGroupVoiceCall } from "./useGroupVoiceCall";
 import { useWebSocket } from "./useWebSocket";
 
@@ -15,13 +22,16 @@ type Session = {
   id?: string;
   requestId?: string;
   direction: CallDirection;
+  callType: CallType;
   conversationId: string;
+  peerId: string;
   pc?: RTCPeerConnection;
   local?: MediaStream;
   microphone?: Promise<boolean>;
   audio?: ReturnType<typeof createCallAudio>;
   pendingIceCandidates: RTCIceCandidateInit[];
   remoteReady: boolean;
+  updatingCamera?: boolean;
   timeout?: ReturnType<typeof setTimeout>;
 };
 
@@ -80,11 +90,18 @@ export function useVoiceCall() {
     };
   }, [userId]);
 
-  function begin(direction: CallDirection, conversationId: string, peer: User) {
+  function begin(
+    direction: CallDirection,
+    conversationId: string,
+    peer: User,
+    callType: CallType,
+  ) {
     clearTimeout(endedTimer.current);
     const call: Session = {
       direction,
       conversationId,
+      callType,
+      peerId: peer.id,
       pendingIceCandidates: [],
       remoteReady: false,
     };
@@ -92,6 +109,7 @@ export function useVoiceCall() {
     patch({
       ...initialCallView,
       peer,
+      callType,
       phase: direction === "incoming" ? "incoming_ringing" : "outgoing_ringing",
     });
     try {
@@ -118,17 +136,17 @@ export function useVoiceCall() {
     finish(message);
   }
 
-  async function capture(call: Session): Promise<boolean> {
+  async function capture(call: Session, audioOnly = false): Promise<boolean> {
     try {
       if (!navigator.mediaDevices?.getUserMedia)
         throw new Error("Microphone unavailable");
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+      const stream = await captureCallMedia(
+        audioOnly ? "voice" : call.callType,
+        () => {
+          if (session.current === call)
+            toast("Camera unavailable — using audio only");
         },
-      });
+      );
       if (session.current !== call) {
         stream.getTracks().forEach((track) => track.stop());
         return false;
@@ -140,6 +158,9 @@ export function useVoiceCall() {
         if (session.current === call) hangup("Microphone disconnected.");
       };
       monitor(call, "local", stream);
+      const video = cameraTrack(stream);
+      patch({ localVideo: video ? stream : null, isVideoOff: !video });
+      watchCamera(call);
       return true;
     } catch (error) {
       if (session.current === call) {
@@ -167,7 +188,11 @@ export function useVoiceCall() {
     }
   }
 
-  function startVoiceCall(conversationId: string, peer: User) {
+  function startVoiceCall(
+    conversationId: string,
+    peer: User,
+    callType: CallType = "voice",
+  ) {
     if (session.current || group.isBusy()) {
       toast("There is already a call in progress.");
       return;
@@ -180,17 +205,18 @@ export function useVoiceCall() {
       typeof RTCPeerConnection === "undefined" ||
       !navigator.mediaDevices?.getUserMedia
     ) {
-      toast("Voice calls require a browser with microphone access.");
+      toast("Calls require a browser with microphone access.");
       return;
     }
     group.hidePrompt();
-    const call = begin("outgoing", conversationId, peer);
+    const call = begin("outgoing", conversationId, peer, callType);
     call.requestId = crypto.randomUUID();
     if (
       !sendEvent({
         type: "call:invite",
         conversation_id: conversationId,
         request_id: call.requestId,
+        call_type: callType,
       })
     ) {
       finish();
@@ -203,17 +229,23 @@ export function useVoiceCall() {
     call.microphone = capture(call);
   }
 
-  async function accept() {
+  async function accept(audioOnly = false) {
     const call = session.current;
     if (!call?.id || view().phase !== "incoming_ringing" || view().joining)
       return;
     patch({ joining: true });
     call.audio?.resume();
     call.audio?.stopRingtone();
-    call.microphone = capture(call);
+    call.microphone = capture(call, audioOnly);
     if (!(await call.microphone) || session.current !== call) return;
     patch({ phase: "connecting", joining: false });
-    if (!sendEvent({ type: "call:accept", call_id: call.id })) {
+    if (
+      !sendEvent({
+        type: "call:accept",
+        call_id: call.id,
+        is_video_off: view().isVideoOff,
+      })
+    ) {
       finish();
       return;
     }
@@ -230,10 +262,63 @@ export function useVoiceCall() {
     track.enabled = !track.enabled;
     patch({ muted: !track.enabled, localSpeaking: false });
     sendEvent({
-      type: "call:mute_state",
+      type: call.callType === "video" ? "call:media_state" : "call:mute_state",
       call_id: call.id,
       is_muted: !track.enabled,
     });
+  }
+
+  function announceCamera(call: Session, off: boolean) {
+    patch({ isVideoOff: off, localVideo: off ? null : (call.local ?? null) });
+    if (call.id)
+      sendEvent({
+        type: "call:media_state",
+        call_id: call.id,
+        is_video_off: off,
+      });
+  }
+
+  function watchCamera(call: Session) {
+    const video = cameraTrack(call.local);
+    if (video)
+      video.onended = () => {
+        if (session.current === call) announceCamera(call, true);
+      };
+  }
+
+  async function toggleVideo() {
+    const call = session.current;
+    if (
+      !call?.local ||
+      !call.pc ||
+      call.callType !== "video" ||
+      call.updatingCamera
+    )
+      return;
+    const track = cameraTrack(call.local);
+    if (!view().isVideoOff && track) {
+      track.enabled = false;
+      announceCamera(call, true);
+      return;
+    }
+    call.updatingCamera = true;
+    try {
+      if (
+        await enableCamera(
+          call.local,
+          () => (call.pc ? [call.pc] : []),
+          () => session.current === call,
+        )
+      ) {
+        watchCamera(call);
+        announceCamera(call, false);
+      }
+    } catch {
+      if (session.current === call)
+        toast("Camera unavailable — using audio only");
+    } finally {
+      call.updatingCamera = false;
+    }
   }
 
   async function playRemote(call = session.current) {
@@ -250,10 +335,10 @@ export function useVoiceCall() {
   function failure(call: Session, error: unknown) {
     if (call !== session.current) return;
     console.error(
-      "Voice call connection failed",
+      "Call connection failed",
       error instanceof Error ? error.name : "Unknown error",
     );
-    hangup("Could not connect the voice call.");
+    hangup("Could not connect the call.");
   }
 
   function peerConnection(call: Session) {
@@ -264,12 +349,17 @@ export function useVoiceCall() {
         sendEvent({
           type: "call:ice",
           call_id: call.id,
+          target_user_id: call.peerId,
           candidate: candidate.toJSON(),
         });
     };
-    pc.ontrack = ({ streams, track }) => {
-      if (session.current !== call || track.kind !== "audio") return;
-      const stream = streams[0] ?? new MediaStream([track]);
+    pc.ontrack = ({ track }) => {
+      if (session.current !== call) return;
+      const stream = new MediaStream([track]);
+      if (track.kind === "video") {
+        patch({ remoteVideo: stream });
+        return;
+      }
       monitor(call, "peer", stream);
       if (remoteAudioRef.current) {
         remoteAudioRef.current.srcObject = stream;
@@ -329,11 +419,16 @@ export function useVoiceCall() {
     }
     if (!(await call.microphone) || session.current !== call) return;
     const pc = peerConnection(call);
+    if (call.callType === "video") {
+      offerCamera(pc, call.local);
+      announceCamera(call, view().isVideoOff);
+    }
     await pc.setLocalDescription(await pc.createOffer());
     if (session.current === call)
       sendEvent({
         type: "call:offer",
         call_id: call.id,
+        target_user_id: call.peerId,
         sdp: pc.localDescription?.sdp,
       });
   }
@@ -346,7 +441,12 @@ export function useVoiceCall() {
       }
       if (!session.current) {
         group.hidePrompt();
-        const call = begin("incoming", event.conversation_id, event.caller);
+        const call = begin(
+          "incoming",
+          event.conversation_id,
+          event.caller,
+          event.call_type ?? "voice",
+        );
         call.id = event.call_id;
         call.audio?.ring("incoming");
       }
@@ -409,6 +509,8 @@ export function useVoiceCall() {
           );
           break;
         case "call:accepted":
+          if (event.is_video_off !== undefined)
+            patch({ peerVideoOff: event.is_video_off });
           await signalAccepted(call);
           break;
         case "call:offer": {
@@ -416,11 +518,14 @@ export function useVoiceCall() {
           if (!pc || call.direction !== "incoming") return;
           await installRemote(call, pc, { type: "offer", sdp: event.sdp });
           if (session.current !== call) return;
+          if (call.callType === "video") await answerCamera(pc, call.local);
+          if (session.current !== call) return;
           await pc.setLocalDescription(await pc.createAnswer());
           if (session.current === call)
             sendEvent({
               type: "call:answer",
               call_id: call.id,
+              target_user_id: call.peerId,
               sdp: pc.localDescription?.sdp,
             });
           break;
@@ -440,6 +545,12 @@ export function useVoiceCall() {
           break;
         case "call:mute_state":
           patch({ peerMuted: event.is_muted });
+          break;
+        case "call:media_state":
+          patch({
+            peerMuted: event.is_muted ?? view().peerMuted,
+            peerVideoOff: event.is_video_off ?? view().peerVideoOff,
+          });
           break;
       }
     } catch (error) {
@@ -469,6 +580,7 @@ export function useVoiceCall() {
     accept,
     hangup,
     toggleMute,
+    toggleVideo,
     playRemote,
   };
 }

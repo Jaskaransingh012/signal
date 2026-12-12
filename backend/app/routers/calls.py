@@ -37,7 +37,8 @@ def history(user: User = Depends(get_current_user), db: Session = Depends(get_db
                 CallLog.callee_id == user.id,
                 CallLog.is_group
                 & or_(
-                    CallLog.conversation_id.in_(membership),
+                    (CallLog.call_type == "voice")
+                    & CallLog.conversation_id.in_(membership),
                     CallLog.id.in_(participation),
                 ),
             ),

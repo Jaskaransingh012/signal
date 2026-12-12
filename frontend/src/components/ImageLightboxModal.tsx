@@ -1,5 +1,4 @@
 "use client";
-import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Download, X } from "lucide-react";
 
@@ -14,19 +13,12 @@ export function ImageLightboxModal({
   onDownload: () => void;
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onClose]);
-
   return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Image viewer"
+      data-escape-dialog="image"
       onClick={onClose}
       className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/95 p-4 text-white"
     >
@@ -45,6 +37,7 @@ export function ImageLightboxModal({
         <button
           type="button"
           title="Close viewer"
+          data-escape-close
           onClick={onClose}
           className="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
         >

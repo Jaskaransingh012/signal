@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { VoiceRecorderBar } from "./VoiceRecorderBar";
 import { useChatStore } from "@/store/useChatStore";
+import { quotePreview } from "@/lib/messagePolish";
 
 type Kind = "image" | "file";
 
@@ -51,6 +52,10 @@ export function MessageComposer({
     typing = useRef(false),
     preview = useRef<string | null>(null);
   const [image, setImage] = useState<string | null>(null);
+  const reply = useChatStore((state) => state.replyingToMessage);
+  useEffect(() => {
+    if (reply) textarea.current?.focus();
+  }, [reply]);
 
   useEffect(() => {
     if (preview.current) URL.revokeObjectURL(preview.current);
@@ -130,6 +135,27 @@ export function MessageComposer({
 
   return (
     <div className="shrink-0 border-t border-[#e2e2e2] px-5 py-3">
+      {reply && (
+        <div className="mb-2 flex min-w-0 items-center gap-3 rounded-lg border-l-4 border-[#2C6BED] bg-[#edf3ff] px-3 py-2">
+          <div className="min-w-0 flex-1 text-xs">
+            <div className="truncate font-semibold text-[#1e52ac]">
+              Replying to {reply.sender_name}
+            </div>
+            <div className="truncate text-[#41516a]">{quotePreview(reply)}</div>
+          </div>
+          <button
+            type="button"
+            aria-label="Cancel reply"
+            className="rounded-full p-1 hover:bg-white"
+            onClick={() => {
+              useChatStore.getState().setReply(null);
+              textarea.current?.focus();
+            }}
+          >
+            <X size={17} />
+          </button>
+        </div>
+      )}
       {staged && (
         <div className="mb-3 flex max-w-sm items-center gap-3 rounded-xl border border-[#e2e2e2] bg-white p-2 shadow-sm">
           {image ? (

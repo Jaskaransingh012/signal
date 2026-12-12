@@ -1,22 +1,167 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+
+async function submitDemoAuth(page: Page, button: Locator, endpoint: string) {
+  const submit = () =>
+    Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(`/api/auth/${endpoint}`) &&
+          response.request().method() === "POST",
+      ),
+      button.click(),
+    ]).then(([response]) => response);
+  let response = await submit();
+  const retryAfter = Number(response.headers()["retry-after"]);
+  if (response.status() === 429 && retryAfter > 0 && retryAfter <= 60) {
+    // All local browser sessions share the backend's per-IP request budget.
+    await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
+    response = await submit();
+  }
+  expect(response.status(), `POST /api/auth/${endpoint}`).toBe(200);
+}
 
 async function demoLogin(page: Page, identifier: string) {
   await page.goto("/");
+  let requestButton;
   if (identifier.startsWith("+")) {
     await page.getByPlaceholder("+14155550123 or alice").fill(identifier);
-    await page.getByText("Send code").click();
+    requestButton = page.getByText("Send code");
   } else {
     await page.getByText("Quick Demo Accounts").click();
-    await page
-      .getByRole("button", { name: new RegExp("@" + identifier) })
-      .click();
+    requestButton = page.getByRole("button", {
+      name: new RegExp("@" + identifier),
+    });
   }
+  await submitDemoAuth(page, requestButton, "request-otp");
   await expect(page.getByText("Demo OTP: 123456")).toBeVisible();
   await page.getByLabel("Verification code").fill("123456");
-  await page.getByRole("button", { name: "Verify code" }).click();
+  await submitDemoAuth(
+    page,
+    page.getByRole("button", { name: "Verify code" }),
+    "verify-otp",
+  );
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
   await expect(page.getByText("Reconnecting...")).toHaveCount(0);
 }
+
+test("live reactions, quoted replies, timers and layered shortcuts", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const bob = await browser.newPage();
+  const row = (tab: Page, content: string) =>
+    tab
+      .locator("[data-message-id]")
+      .filter({ has: tab.getByText(content, { exact: true }) });
+  const composer = (tab: Page) =>
+    tab.getByRole("textbox", { name: "Message", exact: true });
+  try {
+    await page.clock.install();
+    await demoLogin(page, "+15550101");
+    await demoLogin(bob, "+15550102");
+    await page.getByRole("button", { name: /^Bob Rivera/ }).click();
+    await bob.getByRole("button", { name: /^Alice Chen/ }).click();
+    await composer(bob).fill("A message for the quote");
+    await composer(bob).press("Enter");
+    const original = row(page, "A message for the quote").first();
+    await original.hover();
+    await original.getByRole("button", { name: "React to message" }).click();
+    await original
+      .getByRole("button", { name: "React ❤️", exact: true })
+      .click();
+    await expect(
+      row(bob, "A message for the quote").getByRole("button", {
+        name: "❤️ 1 reactions",
+      }),
+    ).toBeVisible();
+    await original.getByTitle("Who reacted").click();
+    await expect(
+      original
+        .getByRole("region", { name: "Reactions" })
+        .getByText("You", { exact: true }),
+    ).toBeVisible();
+    await original.getByTitle("Remove your reaction").click();
+    await expect(
+      row(bob, "A message for the quote").getByRole("button", {
+        name: "❤️ 1 reactions",
+      }),
+    ).toHaveCount(0);
+
+    await original.hover();
+    await original.getByRole("button", { name: "Reply to message" }).click();
+    await expect(composer(page)).toBeFocused();
+    await composer(page).pressSequentially("k?");
+    await composer(page).press("ArrowLeft");
+    await composer(page).press("Alt+ArrowUp");
+    await expect(composer(page)).toHaveValue("k?");
+    await expect(page.getByText("Replying to Bob Rivera")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+/");
+    await expect(
+      page.getByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toHaveCount(0);
+    await expect(page.getByText("Replying to Bob Rivera")).toBeVisible();
+    await composer(page).fill("A quoted response");
+    await composer(page).press("Enter");
+    const reply = row(page, "A quoted response");
+    await expect(reply).toHaveCount(1);
+    await expect(page.getByText("Replying to Bob Rivera")).toHaveCount(0);
+    await expect(
+      row(bob, "A quoted response").getByRole("button", {
+        name: "Jump to original message",
+      }),
+    ).toBeVisible();
+    await reply
+      .getByRole("button", { name: "Jump to original message" })
+      .click();
+    await expect(original).toHaveClass(/ring-2/);
+
+    await page.keyboard.press("ControlOrMeta+K");
+    await expect(
+      page.getByRole("textbox", { name: "Search conversations" }),
+    ).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+Shift+N");
+    await expect(
+      page.getByRole("dialog", { name: /add contact/i }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByTitle("Chat info").click();
+    await page
+      .getByRole("combobox", { name: "Disappearing messages" })
+      .selectOption("30");
+    await expect(
+      row(bob, "Alice Chen set disappearing messages to 30 seconds"),
+    ).toBeVisible();
+    await expect(
+      bob.locator("header").getByTitle("Disappearing messages"),
+    ).toHaveText("30s");
+
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("complementary", { name: "Chat info" }),
+    ).toHaveCount(0);
+    await composer(bob).fill("This message has a deadline");
+    await composer(bob).press("Enter");
+    const expiring = row(page, "This message has a deadline");
+    await expect(expiring.getByLabel("Disappearing message")).toBeVisible();
+    await bob.getByTitle("Chat info").click();
+    await bob
+      .getByRole("combobox", { name: "Disappearing messages" })
+      .selectOption("0");
+    await expect(
+      row(page, "Bob Rivera turned off disappearing messages"),
+    ).toBeVisible();
+    await page.clock.fastForward(32_000);
+    await expect(expiring).toHaveCount(0);
+    await expect(reply).toHaveCount(1);
+  } finally {
+    await bob.close();
+  }
+});
 test("two users exchange messages and logout survives reload", async ({
   page,
   browser,
@@ -152,10 +297,6 @@ test("image and document uploads appear once and download privately", async ({
   page,
   browser,
 }) => {
-  page.on("response", async (response) => {
-    if (response.url().includes("/messages/media"))
-      console.log("MEDIA", response.status(), await response.text());
-  });
   const other = await browser.newPage();
   await demoLogin(page, "alice");
   await demoLogin(other, "bob");
@@ -209,6 +350,39 @@ const voiceTest = test.extend({
     { scope: "worker" },
   ],
 });
+
+async function trackCallMedia(tab: Page, failFirstCameraRequest = false) {
+  await tab.addInitScript((failCamera) => {
+    const original = navigator.mediaDevices.getUserMedia.bind(
+      navigator.mediaDevices,
+    );
+    const tracks: MediaStreamTrack[] = [];
+    Reflect.set(window, "videoCallTracks", tracks);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      if (failCamera && constraints?.video) {
+        failCamera = false;
+        throw new DOMException("Webcam busy", "NotReadableError");
+      }
+      // Keep fake feeds cheap enough to decode six mesh streams on CI runners.
+      const stream = await original({
+        ...constraints,
+        video: constraints?.video
+          ? { width: 320, height: 180, frameRate: 10 }
+          : false,
+      });
+      tracks.push(...stream.getTracks());
+      return stream;
+    };
+  }, failFirstCameraRequest);
+}
+
+function callTrackStates(tab: Page) {
+  return tab.evaluate(() =>
+    (Reflect.get(window, "videoCallTracks") as MediaStreamTrack[]).map(
+      (track) => `${track.kind}:${track.readyState}`,
+    ),
+  );
+}
 
 voiceTest(
   "record, upload, and play browser audio in another session",
@@ -697,6 +871,182 @@ voiceTest(
       await page.getByTitle("Calls", { exact: true }).click();
       await expect(
         page.locator("aside").getByText(/Group voice call · 3 participants/),
+      ).toBeVisible();
+    } finally {
+      await bob.close();
+      await maya.close();
+    }
+  },
+);
+
+voiceTest(
+  "direct video survives camera denial, toggles and docking",
+  async ({ page, browser }) => {
+    const bob = await browser.newPage();
+    const stage = (tab: Page) =>
+      tab.getByRole("dialog", { name: "Video call", exact: true });
+    const videoPlaying = (tab: Page, name: string) =>
+      tab
+        .getByLabel(`${name} camera`, { exact: true })
+        .evaluate(
+          (video: HTMLVideoElement) =>
+            video.videoWidth > 0 && video.currentTime > 0,
+        );
+    try {
+      await trackCallMedia(page);
+      await trackCallMedia(bob, true);
+      await demoLogin(page, "+15550101");
+      await demoLogin(bob, "+15550102");
+      await page.getByRole("button", { name: /Bob Rivera/ }).click();
+      await bob.getByRole("button", { name: /Alice Chen/ }).click();
+      await page.getByTitle("Video call", { exact: true }).click();
+      const invite = bob.getByRole("dialog", { name: "Incoming video call" });
+      await expect(
+        invite.getByRole("button", { name: "Audio only" }),
+      ).toBeVisible();
+      await invite.getByTitle("Accept call").click();
+      await expect(
+        bob.getByText("Camera unavailable — using audio only"),
+      ).toBeVisible();
+      await expect.poll(() => videoPlaying(bob, "Alice Chen")).toBe(true);
+      await expect(stage(page).getByLabel("Bob Rivera camera")).toHaveCount(0);
+      await stage(bob).getByTitle("Turn camera on").click();
+      await expect.poll(() => videoPlaying(page, "Bob Rivera")).toBe(true);
+      await stage(bob).getByTitle("Turn camera off").click();
+      await expect(stage(page).getByLabel("Bob Rivera camera")).toHaveCount(0);
+      await stage(bob).getByTitle("Turn camera on").click();
+      await expect.poll(() => videoPlaying(page, "Bob Rivera")).toBe(true);
+
+      await stage(page).getByTitle("Swap video views").click();
+      await expect(stage(page).getByLabel("You camera")).toBeVisible();
+      await stage(page).getByTitle("Minimize call").click();
+      const dock = page.getByRole("region", { name: "Active call mini-bar" });
+      await expect(dock.getByLabel("Bob Rivera camera")).toBeVisible();
+      const audio = page.locator("main > audio").first();
+      const audioTime = () =>
+        audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+      const started = await audioTime();
+      await expect.poll(audioTime).toBeGreaterThan(started + 0.1);
+      await dock.getByTitle("Expand call").click();
+      await expect.poll(() => videoPlaying(page, "Bob Rivera")).toBe(true);
+      await stage(page).getByTitle("End call").click();
+      for (const tab of [page, bob]) {
+        await expect
+          .poll(() => callTrackStates(tab))
+          .toEqual(["audio:ended", "video:ended"]);
+        await expect(stage(tab)).toHaveCount(0);
+      }
+      await expect(
+        page
+          .locator("section")
+          .getByText("Outgoing video call", { exact: true }),
+      ).toBeVisible();
+    } finally {
+      await bob.close();
+    }
+  },
+);
+
+voiceTest(
+  "three-way video mesh plays every stream with one offer per link",
+  async ({ page, browser }) => {
+    voiceTest.setTimeout(180_000);
+    const bob = await browser.newPage();
+    const maya = await browser.newPage();
+    const stage = (tab: Page) =>
+      tab.getByRole("dialog", { name: "Group video call", exact: true });
+    const videosReady = (tab: Page, count: number) =>
+      expect
+        .poll(
+          () =>
+            stage(tab)
+              .locator("video")
+              .evaluateAll(
+                (elements) =>
+                  elements.filter(
+                    (element) =>
+                      (element as HTMLVideoElement).videoWidth > 0 &&
+                      (element as HTMLVideoElement).currentTime > 0,
+                  ).length,
+              ),
+          { timeout: 20000 },
+        )
+        .toBe(count);
+    const frames = new Map<Page, number>();
+    try {
+      for (const [tab, identifier] of [
+        [page, "+15550101"],
+        [bob, "+15550102"],
+        [maya, "+15550103"],
+      ] as const) {
+        frames.set(tab, 0);
+        tab.on("websocket", (ws) => {
+          ws.on("framesent", ({ payload }) => {
+            if (JSON.parse(payload.toString()).type === "call:offer")
+              frames.set(tab, (frames.get(tab) ?? 0) + 1);
+          });
+        });
+        await trackCallMedia(tab);
+        await demoLogin(tab, identifier);
+        await tab
+          .getByRole("button", { name: "Engineering Team", exact: true })
+          .click();
+      }
+      await page.getByTitle("Video call", { exact: true }).click();
+      await expect(
+        stage(page).getByText("Waiting for others to join…"),
+      ).toBeVisible();
+      const prompt = (tab: Page) =>
+        tab.getByRole("dialog", { name: "Incoming group call" });
+      await prompt(bob).getByRole("button", { name: "Join" }).click();
+      await videosReady(page, 2);
+      await prompt(maya).getByRole("button", { name: "Dismiss" }).click();
+      await expect(
+        maya.getByText("Group video call in progress · 2 participants"),
+      ).toBeVisible();
+      await maya.reload();
+      await maya
+        .getByRole("button", { name: "Engineering Team", exact: true })
+        .click();
+      await expect(
+        maya.getByText("Group video call in progress · 2 participants"),
+      ).toBeVisible();
+      await maya.getByRole("button", { name: "Join", exact: true }).click();
+
+      for (const tab of [page, bob, maya]) {
+        await videosReady(tab, 3);
+      }
+      expect([...frames.values()]).toEqual([0, 1, 2]);
+      await stage(bob).getByTitle("Turn group camera off").click();
+      await expect(stage(page).getByLabel("Bob Rivera camera")).toHaveCount(0);
+      await stage(bob).getByTitle("Turn group camera on").click();
+      await expect(stage(maya).getByLabel("Bob Rivera camera")).toBeVisible();
+      await stage(maya).getByTitle("Switch to spotlight").click();
+      await expect(stage(maya).locator("video")).toHaveCount(3);
+
+      await stage(maya).getByTitle("Minimize group call").click();
+      await expect(
+        maya
+          .getByRole("region", { name: "Group call mini-bar" })
+          .locator("video"),
+      ).toBeVisible();
+      await expect(maya.locator("main > audio[data-group-peer]")).toHaveCount(
+        2,
+      );
+      await maya.getByRole("button", { name: "Return to Call" }).click();
+      await stage(maya).getByTitle("Leave group call").click();
+      await expect
+        .poll(() => callTrackStates(maya))
+        .toEqual(["audio:ended", "video:ended"]);
+      await expect(stage(bob).locator("video")).toHaveCount(2);
+      await stage(bob).getByTitle("Leave group call").click();
+      await stage(page).getByTitle("Leave group call").click();
+      await expect(
+        page.locator("section").getByText("Group video call", { exact: true }),
+      ).toBeVisible();
+      await page.getByTitle("Calls", { exact: true }).click();
+      await expect(
+        page.locator("aside").getByText(/Group video call · 3 participants/),
       ).toBeVisible();
     } finally {
       await bob.close();

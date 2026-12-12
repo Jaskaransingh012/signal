@@ -7,6 +7,7 @@ import {
   PhoneMissed,
   PhoneOutgoing,
   UsersRound,
+  Video,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { callDuration, callLabel, groupCallLabel } from "@/lib/calls";
@@ -98,11 +99,15 @@ export function CallsHistoryPanel({
           const name = item.is_group
             ? item.conversation_name
             : item.peer.display_name;
-          const Icon = completed
-            ? item.direction === "outgoing"
-              ? PhoneOutgoing
-              : PhoneIncoming
-            : PhoneMissed;
+          const Icon =
+            item.call_type === "video"
+              ? Video
+              : completed
+                ? item.direction === "outgoing"
+                  ? PhoneOutgoing
+                  : PhoneIncoming
+                : PhoneMissed;
+          const ActionIcon = item.call_type === "video" ? Video : Phone;
           return (
             <li
               key={item.id}
@@ -128,8 +133,8 @@ export function CallsHistoryPanel({
                       className={completed ? "text-[#2C6BED]" : "text-red-700"}
                     />
                     {item.is_group
-                      ? `${groupCallLabel(item.status)} · ${item.participant_count} ${item.participant_count === 1 ? "participant" : "participants"}`
-                      : callLabel(item.status, item.direction)}
+                      ? `${groupCallLabel(item.status, item.call_type)} · ${item.participant_count} ${item.participant_count === 1 ? "participant" : "participants"}`
+                      : callLabel(item.status, item.direction, item.call_type)}
                     {completed && ` · ${callDuration(item.duration_seconds)}`}
                   </p>
                   <time
@@ -151,7 +156,7 @@ export function CallsHistoryPanel({
                 onClick={() => onCall(item)}
                 className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#2C6BED] hover:bg-[#dfe8ff]"
               >
-                <Phone size={17} />
+                <ActionIcon size={17} />
               </button>
             </li>
           );

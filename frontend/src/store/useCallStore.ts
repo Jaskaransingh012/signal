@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { User } from "@/types";
 import type {
   ActiveGroupCallSummary,
+  CallType,
   GroupParticipantView,
 } from "@/types/calls";
 
@@ -24,6 +25,11 @@ type CallView = {
   peerSpeaking: boolean;
   audioBlocked: boolean;
   connectedAt: number | null;
+  callType: CallType;
+  isVideoOff: boolean;
+  peerVideoOff: boolean;
+  localVideo: MediaStream | null;
+  remoteVideo: MediaStream | null;
 };
 
 export const initialCallView: CallView = {
@@ -37,6 +43,11 @@ export const initialCallView: CallView = {
   peerSpeaking: false,
   audioBlocked: false,
   connectedAt: null,
+  callType: "voice",
+  isVideoOff: true,
+  peerVideoOff: true,
+  localVideo: null,
+  remoteVideo: null,
 };
 
 type GroupView = {
@@ -46,6 +57,9 @@ type GroupView = {
   minimized: boolean;
   muted: boolean;
   audioBlocked: boolean;
+  callType: CallType;
+  isVideoOff: boolean;
+  localVideo: MediaStream | null;
 };
 
 type CallStore = CallView & {

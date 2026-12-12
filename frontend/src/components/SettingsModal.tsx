@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Monitor, ShieldCheck } from "lucide-react";
+import { Keyboard, Monitor, ShieldCheck } from "lucide-react";
 import { api, type Device } from "@/lib/api";
 import type { User } from "@/types";
 import { Modal } from "./Modal";
@@ -15,11 +15,13 @@ export function SettingsModal({
   onUpdate,
   onLogout,
   onClose,
+  onShortcuts,
 }: {
   user: User;
   onUpdate: (u: User) => void;
   onLogout: (all?: boolean) => void;
   onClose: () => void;
+  onShortcuts: () => void;
 }) {
   const [tab, setTab] = useState<(typeof tabs)[number]>("Profile");
   const [name, setName] = useState(user.display_name),
@@ -91,6 +93,13 @@ export function SettingsModal({
   }
   return (
     <Modal title="Settings" onClose={onClose}>
+      <button
+        type="button"
+        onClick={onShortcuts}
+        className="mb-3 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-[#2359bd] hover:bg-[#edf3ff]"
+      >
+        <Keyboard size={17} /> Keyboard Shortcuts
+      </button>
       <div className="mb-5 flex gap-1 rounded-xl bg-slate-100 p-1">
         {tabs.map((t) => (
           <button

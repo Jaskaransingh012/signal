@@ -9,6 +9,7 @@ from app.models import (
     Conversation,
     ConversationMember,
     Message,
+    MessageReaction,
     MessageReceipt,
     User,
     now,
@@ -92,6 +93,7 @@ def seed(db: Session) -> None:
             )
             for i in indices
         )
+        previous = None
         for n in range(8 if title else 6):
             sender = users[indices[n % len(indices)]]
             msg = Message(
@@ -99,9 +101,20 @@ def seed(db: Session) -> None:
                 sender_id=sender.id,
                 content=samples[(n + chat_index) % len(samples)],
                 created_at=now() - timedelta(hours=(8 - n) * 3 + chat_index),
+                reply_to_message_id=previous if chat_index == 0 and n == 3 else None,
+                is_reply=chat_index == 0 and n == 3,
             )
             db.add(msg)
             db.flush()
+            previous = msg.id
+            if chat_index == 0 and n in (2, 3, 4):
+                db.add(
+                    MessageReaction(
+                        message_id=msg.id,
+                        user_id=users[indices[(n + 1) % 2]].id,
+                        emoji=("👍", "❤️", "😂")[n - 2],
+                    )
+                )
             db.add_all(
                 MessageReceipt(
                     message_id=msg.id,

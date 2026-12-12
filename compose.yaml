@@ -16,6 +16,7 @@ services:
     command: ["alembic", "upgrade", "head"]
   api:
     <<: *api
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--workers", "1", "--ws-max-size", "147456", "--no-access-log", "--no-server-header"]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -39,7 +40,7 @@ services:
       CHAT_HOST: ${CHAT_HOST:?Set CHAT_HOST}
     ports: ["80:80", "443:443"]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.postgres:/etc/caddy/Caddyfile:ro
       - certificates:/data
     depends_on:
       api:

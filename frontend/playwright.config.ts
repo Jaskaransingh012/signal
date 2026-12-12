@@ -16,7 +16,7 @@ export default defineConfig({
     {
       cwd: "../backend",
       command:
-        ".venv/bin/alembic upgrade head && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8137 --ws-max-size 65536",
+        ".venv/bin/alembic upgrade head && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8137 --ws-max-size 147456",
       env: {
         ENVIRONMENT: "test",
         DEMO_MODE: "true",

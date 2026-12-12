@@ -1,6 +1,6 @@
 .env
 .env.local
-signal.db
+signal.db*
 __pycache__/
 *.pyc
 .venv/
@@ -19,4 +19,4 @@ playwright-report/
 *.pem
 *.key
 
-backend/uploads/
+uploads/

@@ -163,6 +163,7 @@ export const api = {
     client_temp_id: string,
     duration_ms?: number,
     waveform?: number[],
+    replyTo?: string | null,
   ) => {
     const form = new FormData();
     form.set("file", file);
@@ -171,6 +172,7 @@ export const api = {
     form.set("client_temp_id", client_temp_id);
     if (duration_ms !== undefined) form.set("duration_ms", String(duration_ms));
     if (waveform) form.set("waveform", JSON.stringify(waveform));
+    if (replyTo) form.set("reply_to_message_id", replyTo);
     return request<Message>(`/api/conversations/${id}/messages/media`, {
       method: "POST",
       body: form,
@@ -228,6 +230,11 @@ export const api = {
       body: JSON.stringify(data),
     }),
   conversations: () => request<Conversation[]>("/api/conversations"),
+  setDisappearingTimer: (id: string, timer_seconds: number | null) =>
+    request<{ disappearing_timer_seconds: number | null }>(
+      `/api/conversations/${id}/disappearing-timer`,
+      { method: "PATCH", body: JSON.stringify({ timer_seconds }) },
+    ),
   messages: (id: string, before?: string) =>
     request<Message[]>(
       `/api/conversations/${id}/messages${before ? "?before=" + encodeURIComponent(before) : ""}`,

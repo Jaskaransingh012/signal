@@ -24,6 +24,8 @@ from app.services.call_manager import (
     finish_log,
     ice_candidate,
     identifier,
+    media_update,
+    requested_call_type,
     signaling_sdp,
 )
 from app.services.ws_manager import manager
@@ -48,6 +50,8 @@ class Participant:
     avatar_initials: str
     avatar_color: str
     is_muted: bool = False
+    is_video_off: bool = True
+    unified: bool = False
 
     def snapshot(self) -> dict:
         return {
@@ -58,6 +62,7 @@ class Participant:
             "avatar_initials": self.avatar_initials,
             "avatar_color": self.avatar_color,
             "is_muted": self.is_muted,
+            "is_video_off": self.is_video_off,
         }
 
 
@@ -69,6 +74,8 @@ class Room:
     started_by: str
     starter_name: str
     started_at: datetime
+    call_type: str
+    unified: bool
     participants: dict[str, Participant] = field(default_factory=dict)
     declined: set[str] = field(default_factory=set)
     revision: int = 0
@@ -82,6 +89,7 @@ class Room:
             "started_by": self.started_by,
             "starter_name": self.starter_name,
             "started_at": self.started_at,
+            "call_type": self.call_type,
             "participant_count": len(self.participants),
             "revision": self.revision,
         }
@@ -97,6 +105,7 @@ class Room:
             "type": "group_call:" + name,
             "call_id": self.id,
             "conversation_id": self.conversation_id,
+            "call_type": self.call_type,
             **values,
         }
 
@@ -135,16 +144,33 @@ class GroupCallManager:
         self.by_conversation: dict[str, Room] = {}
 
     async def join(
-        self, user_id: str, socket: WebSocket, kind: str, event: dict
+        self, user_id: str, socket: WebSocket, kind: str, event: dict, unified: bool
     ) -> None:
-        chat_id = identifier(event, "conversation_id")
         call_id = identifier(event, "call_id") if kind == "join" else None
+        if call_id:
+            target_room = self.rooms.get(call_id)
+            if target_room is None:
+                raise GroupCallError("CALL_ENDED", "This group call has ended.")
+            chat_id = target_room.conversation_id
+            if event.get("conversation_id", chat_id) != chat_id:
+                raise GroupCallError(
+                    "FORBIDDEN", "This call belongs to another conversation."
+                )
+        else:
+            chat_id = identifier(event, "conversation_id")
         request_id = (
             identifier(event, "request_id")
             if event.get("request_id") is not None
             else None
         )
         room = self.by_conversation.get(chat_id)
+        requested_type = requested_call_type(event) if kind == "start" else "voice"
+        call_type = room.call_type if room else requested_type
+        media = media_update(
+            event, default={"is_muted": False, "is_video_off": call_type != "video"}
+        )
+        if call_type == "voice":
+            media["is_video_off"] = True
         with SessionLocal.begin() as db:
             chat, members = group_members(db, chat_id, user_id)
             if call_id and (room is None or room.id != call_id):
@@ -168,11 +194,14 @@ class GroupCallManager:
                 profile = db.get(User, user_id)
                 created = room is None
                 if created:
+                    connected = unified or call_type == "video"
                     log = CallLog(
                         conversation_id=chat_id,
                         caller_id=user_id,
                         is_group=True,
-                        status="ringing",
+                        call_type=call_type,
+                        status="connected" if connected else "ringing",
+                        answered_at=now() if connected else None,
                     )
                     db.add(log)
                     db.flush()
@@ -183,6 +212,8 @@ class GroupCallManager:
                         user_id,
                         profile.display_name,
                         log.started_at,
+                        call_type,
+                        unified or call_type == "video",
                     )
                 elif len(room.participants) == 1:
                     log = db.get(CallLog, room.id)
@@ -200,15 +231,20 @@ class GroupCallManager:
                     profile.display_name,
                     profile.avatar_initials,
                     profile.avatar_color,
+                    is_muted=media["is_muted"],
+                    is_video_off=media["is_video_off"],
+                    unified=unified,
                 )
         if not existing:
+            room.unified = room.unified or unified
             offer_to = list(room.participants)
             room.participants[user_id] = participant
             room.revision += 1
             calls.user_active_call[user_id] = room.id
             if created:
                 self.rooms[room.id] = self.by_conversation[chat_id] = room
-                room.timeout = asyncio.create_task(self.solo_timeout(room))
+                if not room.unified:
+                    room.timeout = asyncio.create_task(self.solo_timeout(room))
             elif room.timeout:
                 room.timeout.cancel()
                 room.timeout = None
@@ -220,6 +256,8 @@ class GroupCallManager:
                     "participant_joined", participant=participant.snapshot()
                 )
             )
+        if unified:
+            state = {**state, "type": "call:room_state", "is_group": True}
         if not await manager.send_socket(socket, state):
             await self.disconnected(user_id, socket)
             return
@@ -231,6 +269,18 @@ class GroupCallManager:
         ):
             # The joining socket has its peer list before peers can signal back.
             await manager.broadcast(members, update)
+            if created and room.unified:
+                await manager.broadcast(
+                    members, {**update, "type": "call:group_started", "is_group": True}
+                )
+            elif room.unified:
+                await self.notify_peers(
+                    room, "participant_joined", update, exclude=user_id
+                )
+                await manager.broadcast(
+                    members,
+                    {**room.snapshot(), "type": "call:group_update", "is_group": True},
+                )
         await asyncio.gather(
             *(
                 manager.send_socket(tab, room.event("dismiss"))
@@ -280,23 +330,33 @@ class GroupCallManager:
                 room.timeout.cancel()
         update = room.roster_event("participant_left", user_id=user_id)
         if reason == "removed_from_group":
-            await manager.send(
-                user_id,
-                room.roster_event(
-                    "ended",
-                    status="canceled",
-                    duration_seconds=0,
-                    reason=reason,
-                ),
+            removed = room.roster_event(
+                "ended", status="canceled", duration_seconds=0, reason=reason
             )
+            await manager.send(user_id, removed)
+            if room.unified:
+                await manager.send(
+                    user_id, {**removed, "type": "call:ended", "is_group": True}
+                )
         await manager.broadcast(members, update)
-        if last:
+        await self.notify_peers(room, "participant_left", update)
+        if not last and room.unified:
             await manager.broadcast(
                 members,
-                room.roster_event(
-                    "ended", status=status, duration_seconds=duration, reason=reason
-                ),
+                {**room.snapshot(), "type": "call:group_update", "is_group": True},
             )
+        if last:
+            ended = room.roster_event(
+                "ended", status=status, duration_seconds=duration, reason=reason
+            )
+            await manager.broadcast(
+                members,
+                ended,
+            )
+            if room.unified:
+                await manager.broadcast(
+                    members, {**ended, "type": "call:ended", "is_group": True}
+                )
             if message:
                 await manager.broadcast(
                     members, {"type": "message:new", "message": message}
@@ -313,12 +373,31 @@ class GroupCallManager:
         if room:
             await self.depart(room, user_id, "removed_from_group")
 
+    async def notify_peers(
+        self, room: Room, action: str, event: dict, exclude: str = ""
+    ) -> None:
+        await asyncio.gather(
+            *(
+                manager.send_socket(
+                    peer.socket, {**event, "type": f"call:{action}", "is_group": True}
+                )
+                for peer in room.participants.values()
+                if peer.unified and peer.user_id != exclude
+            )
+        )
+
     async def handle(
-        self, user_id: str, socket: WebSocket, kind: str, event: dict
+        self,
+        user_id: str,
+        socket: WebSocket,
+        kind: str,
+        event: dict,
+        *,
+        unified: bool = False,
     ) -> None:
         action = kind.removeprefix("group_call:")
         if action in ("start", "join"):
-            await self.join(user_id, socket, action, event)
+            await self.join(user_id, socket, action, event, unified)
             return
         call_id = identifier(event, "call_id")
         room = self.rooms.get(call_id)
@@ -357,19 +436,28 @@ class GroupCallManager:
                 raise GroupCallError("FORBIDDEN", "This call connection has changed.")
             await self.depart(room, user_id, "left")
             return
-        if action == "mute_state":
-            muted = event.get("is_muted")
-            if type(muted) is not bool:
-                raise ValueError("Invalid mute state")
-            participant.is_muted = muted
+        if action in ("mute_state", "media_state"):
+            update = media_update(
+                event
+                if action == "media_state"
+                else {"is_muted": event.get("is_muted")}
+            )
+            for key, value in update.items():
+                setattr(participant, key, value)
             room.revision += 1
-            snapshot = room.roster_event("mute_state", user_id=user_id, is_muted=muted)
+            snapshot = room.roster_event(
+                "mute_state",
+                user_id=user_id,
+                is_muted=participant.is_muted,
+                is_video_off=participant.is_video_off,
+            )
             await asyncio.gather(
                 *(
                     manager.send_socket(peer.socket, snapshot)
                     for peer in room.participants.values()
                 )
             )
+            await self.notify_peers(room, "media_state", snapshot, exclude=user_id)
             return
         target_id = identifier(event, "target_user_id")
         target = room.participants.get(target_id)
@@ -388,22 +476,24 @@ class GroupCallManager:
                 raise GroupCallError(
                     "INVALID_SIGNAL", "Only the newer participant can offer."
                 )
-            payload = {"sdp": signaling_sdp(event.get("sdp"))}
+            payload = {
+                "sdp": signaling_sdp(event.get("sdp"), video=room.call_type == "video")
+            }
         elif action == "ice":
             payload = {"candidate": ice_candidate(event.get("candidate"))}
         else:
             raise ValueError("Invalid group call event")
-        await manager.send_socket(
-            target.socket,
-            room.event(
-                action,
-                from_user_id=user_id,
-                from_participant=participant.snapshot(),
-                target_participant_id=target.participant_id,
-                room_revision=room.revision,
-                **payload,
-            ),
+        signal = room.event(
+            action,
+            from_user_id=user_id,
+            from_participant=participant.snapshot(),
+            target_participant_id=target.participant_id,
+            room_revision=room.revision,
+            **payload,
         )
+        if target.unified:
+            signal.update(type=f"call:{action}", is_group=True)
+        await manager.send_socket(target.socket, signal)
 
 
 group_calls = GroupCallManager()

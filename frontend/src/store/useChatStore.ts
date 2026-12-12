@@ -1,6 +1,12 @@
 import { useAuthStore } from "./useAuthStore";
 import { create } from "zustand";
-import type { Conversation, Message } from "@/types";
+import type {
+  Conversation,
+  Message,
+  MessageQuote,
+  MessageReaction,
+} from "@/types";
+import { pastDeadline, unavailableQuote } from "@/lib/messagePolish";
 const rank = { sending: 0, unconfirmed: 0.5, sent: 1, delivered: 2, read: 3 };
 type GroupChange = { updatedAt: string; removed: boolean };
 type GroupSnapshot = Omit<Conversation, "unread_count"> & {
@@ -10,6 +16,12 @@ const newestFirst = (a: Conversation, b: Conversation) =>
   Date.parse(b.updated_at) - Date.parse(a.updated_at);
 const later = (a: string, b: string) =>
   Date.parse(a) > Date.parse(b) || (Date.parse(a) === Date.parse(b) && a > b);
+const redactQuote = (message: Message, ids?: Set<string>): Message =>
+  message.reply_to &&
+  (pastDeadline(message.reply_to.expires_at) ||
+    (message.reply_to.id && ids?.has(message.reply_to.id)))
+    ? { ...message, reply_to: unavailableQuote }
+    : message;
 
 type State = {
   conversations: Conversation[];
@@ -19,6 +31,15 @@ type State = {
   connection: "connected" | "reconnecting";
   toast: string | null;
   groupChanges: Record<string, GroupChange>;
+  replyingToMessage: MessageQuote | null;
+  setReply: (quote: MessageQuote | null) => void;
+  updateReactions: (
+    chatId: string,
+    id: string,
+    reactions: MessageReaction[],
+  ) => void;
+  setDisappearingTimer: (chatId: string, seconds: number | null) => void;
+  expireMessages: (chatId: string, ids: string[]) => void;
   setConversations: (
     chats: Conversation[],
     before?: Record<string, GroupChange>,
@@ -43,6 +64,68 @@ export const useChatStore = create<State>((set) => ({
   connection: "reconnecting",
   toast: null,
   groupChanges: {},
+  replyingToMessage: null,
+  setReply: (replyingToMessage) => set({ replyingToMessage }),
+  updateReactions: (chatId, id, reactions) =>
+    set((s) => {
+      const apply = (message: Message) =>
+        message.id === id ? { ...message, reactions } : message;
+      return {
+        messages: {
+          ...s.messages,
+          [chatId]: (s.messages[chatId] ?? []).map(apply),
+        },
+        conversations: s.conversations.map((chat) =>
+          chat.id === chatId && chat.last_message?.id === id
+            ? { ...chat, last_message: apply(chat.last_message) }
+            : chat,
+        ),
+      };
+    }),
+  setDisappearingTimer: (chatId, seconds) =>
+    set((s) => ({
+      conversations: s.conversations.map((chat) =>
+        chat.id === chatId
+          ? { ...chat, disappearing_timer_seconds: seconds }
+          : chat,
+      ),
+    })),
+  expireMessages: (chatId, ids) =>
+    set((s) => {
+      const removed = new Set(ids);
+      const clear = (posts: Message[]) =>
+        posts
+          .filter(
+            (message) =>
+              !removed.has(message.id) && !pastDeadline(message.expires_at),
+          )
+          .map((message) => redactQuote(message, removed));
+      const remaining = clear(s.messages[chatId] ?? []);
+      const reply = s.replyingToMessage;
+      return {
+        replyingToMessage:
+          s.activeId === chatId &&
+          reply &&
+          (pastDeadline(reply.expires_at) ||
+            (reply.id && removed.has(reply.id)))
+            ? null
+            : reply,
+        messages: { ...s.messages, [chatId]: remaining },
+        conversations: s.conversations.map((chat) => {
+          const last = chat.last_message;
+          if (chat.id !== chatId || !last) return chat;
+          return {
+            ...chat,
+            last_message:
+              removed.has(last.id) || pastDeadline(last.expires_at)
+                ? (remaining
+                    .filter((message) => message.status !== "sending")
+                    .at(-1) ?? null)
+                : redactQuote(last, removed),
+          };
+        }),
+      };
+    }),
   setConversations: (chats, before) =>
     set((s) => {
       const next = new Map(
@@ -51,7 +134,16 @@ export const useChatStore = create<State>((set) => ({
             const change = s.groupChanges[chat.id];
             return !change?.removed || later(chat.updated_at, change.updatedAt);
           })
-          .map((chat) => [chat.id, chat]),
+          .map((chat) => [
+            chat.id,
+            {
+              ...chat,
+              last_message:
+                chat.last_message && !pastDeadline(chat.last_message.expires_at)
+                  ? redactQuote(chat.last_message)
+                  : null,
+            },
+          ]),
       );
       for (const chat of s.conversations) {
         const change = s.groupChanges[chat.id];
@@ -113,11 +205,15 @@ export const useChatStore = create<State>((set) => ({
         groupChanges: { ...s.groupChanges, [id]: { updatedAt, removed: true } },
         conversations: s.conversations.filter((chat) => chat.id !== id),
         activeId: s.activeId === id ? null : s.activeId,
+        replyingToMessage: s.activeId === id ? null : s.replyingToMessage,
         messages,
         typing,
       };
     }),
-  setActive: (activeId) => set({ activeId }),
+  setActive: (activeId) =>
+    set((s) =>
+      activeId === s.activeId ? s : { activeId, replyingToMessage: null },
+    ),
   setMessages: (id, messages) =>
     set((s) => {
       if (s.groupChanges[id]?.removed) return s;
@@ -138,14 +234,19 @@ export const useChatStore = create<State>((set) => ({
       return {
         messages: {
           ...s.messages,
-          [id]: merged.sort(
-            (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
-          ),
+          [id]: merged
+            .filter((message) => !pastDeadline(message.expires_at))
+            .map((message) => redactQuote(message))
+            .sort(
+              (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+            ),
         },
       };
     }),
   addMessage: (message) =>
     set((s) => {
+      if (pastDeadline(message.expires_at)) return s;
+      message = redactQuote(message);
       const id = message.conversation_id;
       if (s.groupChanges[id]?.removed) return s;
       const list = s.messages[id] || [];

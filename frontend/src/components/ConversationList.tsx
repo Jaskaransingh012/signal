@@ -1,6 +1,16 @@
 "use client";
 import { useState } from "react";
-import { Search, SquarePen, UsersRound, CheckCheck, Phone } from "lucide-react";
+import { Timer } from "lucide-react";
+import { timerBadge } from "@/lib/messagePolish";
+import { commandKeyLabel } from "@/hooks/useKeyboardShortcuts";
+import {
+  Search,
+  SquarePen,
+  UsersRound,
+  CheckCheck,
+  Phone,
+  Video,
+} from "lucide-react";
 import type { Conversation, User } from "@/types";
 import {
   callClock,
@@ -14,10 +24,13 @@ const preview = (message: Conversation["last_message"]) => {
   if (!message) return "Start a conversation";
   if (message.message_type === "call") {
     const call = callMetadata(message.content);
-    if (call?.is_group) return `📞 ${groupCallLabel(call.status)}`;
+    const video = call?.call_type === "video";
+    const icon = video ? "📹" : "📞";
+    if (call?.is_group)
+      return `${icon} ${groupCallLabel(call.status, call.call_type)}`;
     if (call?.status === "completed")
-      return `📞 Voice call (${callClock(call.duration_seconds)})`;
-    return `📞 ${call ? callLabel(call.status, "incoming") : "Voice call"}`;
+      return `${icon} ${video ? "Video" : "Voice"} call (${callClock(call.duration_seconds)})`;
+    return `${icon} ${call ? callLabel(call.status, "incoming", call.call_type) : "Voice call"}`;
   }
   const item = message.attachments?.[0];
   if (message.message_type === "image")
@@ -42,6 +55,8 @@ export function ConversationList({
   onSelect,
   onAdd,
   onGroup,
+  query,
+  setQuery,
 }: {
   chats: Conversation[];
   activeId: string | null;
@@ -49,10 +64,11 @@ export function ConversationList({
   onSelect: (id: string) => void;
   onAdd: () => void;
   onGroup: () => void;
+  query: string;
+  setQuery: (value: string) => void;
 }) {
   const activeCalls = useCallStore((s) => s.activeGroupCalls);
-  const [query, setQuery] = useState(""),
-    [filter, setFilter] = useState<"all" | "unread">("all");
+  const [filter, setFilter] = useState<"all" | "unread">("all");
   const visible = chats.filter(
     (c) =>
       (filter === "all" || c.unread_count > 0) &&
@@ -84,6 +100,8 @@ export function ConversationList({
           <Search size={18} />
           <input
             aria-label="Search conversations"
+            data-sidebar-search
+            title={`Search conversations (${commandKeyLabel()}+K)`}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search"
@@ -140,12 +158,25 @@ export function ConversationList({
                     >
                       {chat.name}
                     </span>
+                    {!!chat.disappearing_timer_seconds && (
+                      <span
+                        title="Disappearing messages"
+                        className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-[#2C6BED]"
+                      >
+                        <Timer size={12} />{" "}
+                        {timerBadge(chat.disappearing_timer_seconds)}
+                      </span>
+                    )}
                     {activeCalls[chat.id]?.participant_count > 0 && (
                       <span
                         title="Group call in progress"
                         className="ml-auto rounded-full bg-emerald-100 p-1 text-emerald-800"
                       >
-                        <Phone size={12} />
+                        {activeCalls[chat.id]?.call_type === "video" ? (
+                          <Video size={12} />
+                        ) : (
+                          <Phone size={12} />
+                        )}
                       </span>
                     )}
                     <time className="shrink-0 text-[11px] text-[#777]">

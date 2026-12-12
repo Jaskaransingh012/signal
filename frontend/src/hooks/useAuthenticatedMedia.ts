@@ -5,6 +5,15 @@ import { useAuthStore } from "@/store/useAuthStore";
 
 const cache = new Map<string, string>();
 const pending = new Map<string, Promise<string>>();
+export function forgetAuthenticatedMedia(path: string) {
+  const session = useAuthStore.getState().session;
+  if (!session) return;
+  const key = session + ":" + path;
+  const url = cache.get(key);
+  if (url) URL.revokeObjectURL(url);
+  cache.delete(key);
+  pending.delete(key);
+}
 function clear() {
   for (const url of cache.values()) URL.revokeObjectURL(url);
   cache.clear();

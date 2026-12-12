@@ -15,7 +15,7 @@ import {
 } from "@/components/calls/GroupCallOverlay";
 import { GroupRemoteAudio } from "@/components/calls/GroupRemoteAudio";
 import { CallsHistoryPanel } from "@/components/calls/CallsHistoryPanel";
-import { ComingSoonModal } from "@/components/ComingSoonModal";
+import type { CallType } from "@/types/calls";
 import type { Conversation, Message } from "@/types";
 import { AuthScreen } from "@/components/AuthScreen";
 import { NavRail } from "@/components/NavRail";
@@ -29,6 +29,8 @@ import { SettingsModal } from "@/components/SettingsModal";
 import { GroupInfoDrawer } from "@/components/GroupInfoDrawer";
 
 import { ToastContainer } from "@/components/ToastContainer";
+import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
+import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 export default function Home() {
   const user = useAuthStore((s) => s.user),
     setUser = useAuthStore((s) => s.setUser),
@@ -39,17 +41,18 @@ export default function Home() {
     connection = useChatStore((s) => s.connection);
   const [loading, setLoading] = useState(true),
     [tab, setTab] = useState<"chats" | "calls">("chats"),
-    [modal, setModal] = useState<"add" | "group" | "settings" | "video" | null>(
-      null,
-    ),
+    [modal, setModal] = useState<"add" | "group" | "settings" | null>(null),
     [info, setInfo] = useState(false),
     [search, setSearch] = useState(false),
     [searchText, setSearchText] = useState(""),
+    [sidebarQuery, setSidebarQuery] = useState(""),
+    [shortcuts, setShortcuts] = useState(false),
     [dragging, setDragging] = useState(false);
   const voice = useVoiceCall();
   const phase = useCallStore((s) => s.phase);
   const caller = useCallStore((s) => s.peer);
   const joining = useCallStore((s) => s.joining);
+  const callType = useCallStore((s) => s.callType);
   const groupPrompt = useCallStore((s) => s.groupPrompt);
   const groupSession = useCallStore((s) => s.groupSession);
   const activeGroupCall = useCallStore((s) =>
@@ -70,6 +73,8 @@ export default function Home() {
       setInfo(false);
       setSearch(false);
       setSearchText("");
+      setSidebarQuery("");
+      setShortcuts(false);
     };
     const sync = (event: StorageEvent) => {
       if (
@@ -180,18 +185,56 @@ export default function Home() {
     setInfo(false);
     setSearch(false);
   };
-  const startActiveCall = () => {
+  useKeyboardShortcuts(!!user && !loading, {
+    search: () => {
+      setTab("chats");
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLInputElement>("[data-sidebar-search]")
+          ?.focus(),
+      );
+    },
+    navigate: (offset) => {
+      if (!chats.length) return;
+      const index = chats.findIndex((chat) => chat.id === activeId);
+      const next =
+        index < 0 ? 0 : (index + offset + chats.length) % chats.length;
+      setTab("chats");
+      select(chats[next].id);
+    },
+    escape: () => {
+      if (useChatStore.getState().replyingToMessage) state.setReply(null);
+      else if (info) setInfo(false);
+      else if (search || searchText) {
+        setSearch(false);
+        setSearchText("");
+      } else if (sidebarQuery) setSidebarQuery("");
+      else return false;
+      return true;
+    },
+    newChat: () => setModal("add"),
+    newGroup: () => setModal("group"),
+    mute: () => {
+      if (groupSession?.startedAt) voice.group.toggleMute();
+      else if (phase === "connected") voice.toggleMute();
+      else return false;
+      return true;
+    },
+    help: () => setShortcuts((show) => !show),
+  });
+  const startActiveCall = (type: CallType = "voice") => {
     if (!active || !user) return;
     if (active.type === "group") {
       void voice.group.start(
         active.id,
         active.name,
         useCallStore.getState().activeGroupCalls[active.id],
+        type,
       );
       return;
     }
     const peer = active.members.find((member) => member.id !== user.id);
-    if (peer) voice.startVoiceCall(active.id, peer);
+    if (peer) voice.startVoiceCall(active.id, peer, type);
   };
   const sendMedia = async (
     file: File,
@@ -201,6 +244,7 @@ export default function Home() {
     waveform?: number[],
   ) => {
     if (!active || !user) return false;
+    const reply = useChatStore.getState().replyingToMessage;
     const id = crypto.randomUUID();
     const localUrl = URL.createObjectURL(file);
     const optimistic: Message = {
@@ -224,6 +268,7 @@ export default function Home() {
       client_temp_id: id,
       created_at: new Date().toISOString(),
       status: "sending",
+      reply_to: reply,
     };
     state.addMessage(optimistic);
     try {
@@ -235,8 +280,11 @@ export default function Home() {
         id,
         duration,
         waveform,
+        reply?.id,
       );
       state.addMessage(result);
+      if (useChatStore.getState().replyingToMessage === reply)
+        state.setReply(null);
       return true;
     } catch (e) {
       state.removeMessage(active.id, id);
@@ -248,6 +296,7 @@ export default function Home() {
   };
   const send = (content: string) => {
     if (!active || !user) return false;
+    const reply = useChatStore.getState().replyingToMessage;
     const temp = crypto.randomUUID();
     const optimistic: Message = {
       id: temp,
@@ -259,6 +308,7 @@ export default function Home() {
       attachments: [],
       created_at: new Date().toISOString(),
       status: "sending",
+      reply_to: reply,
     };
     if (
       !sendEvent({
@@ -266,11 +316,13 @@ export default function Home() {
         conversation_id: active.id,
         content,
         client_temp_id: temp,
+        reply_to_message_id: reply?.id,
         attachments: [],
       })
     )
       return false;
     state.addMessage(optimistic);
+    state.setReply(null);
     setTimeout(() => {
       const store = useChatStore.getState();
       if (
@@ -329,10 +381,15 @@ export default function Home() {
                 chat.id,
                 chat.name,
                 useCallStore.getState().activeGroupCalls[chat.id],
+                item.call_type,
               );
             } else {
               select(item.conversation_id);
-              voice.startVoiceCall(item.conversation_id, item.peer);
+              voice.startVoiceCall(
+                item.conversation_id,
+                item.peer,
+                item.call_type,
+              );
             }
           }}
         />
@@ -344,6 +401,8 @@ export default function Home() {
           onSelect={select}
           onAdd={() => setModal("add")}
           onGroup={() => setModal("group")}
+          query={sidebarQuery}
+          setQuery={setSidebarQuery}
         />
       )}
       <section
@@ -391,10 +450,10 @@ export default function Home() {
               user={user}
               typing={(typing[active.id] || []).some((id) => id !== user.id)}
               onInfo={() => setInfo(!info)}
-              onVoiceCall={startActiveCall}
+              onVoiceCall={() => startActiveCall("voice")}
               activeGroupCall={activeGroupCall}
               joinedGroupCall={groupSession?.conversationId === active.id}
-              onVideoCall={() => setModal("video")}
+              onVideoCall={() => startActiveCall("video")}
               onSearch={() => {
                 setSearch(!search);
                 setSearchText("");
@@ -421,11 +480,12 @@ export default function Home() {
                     ? callMetadata(message.content)
                     : null;
                 const text = call?.is_group
-                  ? groupCallLabel(call.status)
+                  ? groupCallLabel(call.status, call.call_type)
                   : call
                     ? callLabel(
                         call.status,
                         message.sender_id === user.id ? "outgoing" : "incoming",
+                        call.call_type,
                       )
                     : message.content;
                 const query = searchText.toLowerCase();
@@ -437,6 +497,15 @@ export default function Home() {
                 );
               })}
               onCallBack={startActiveCall}
+              onReact={(id, emoji) =>
+                sendEvent({
+                  type: "message:react",
+                  conversation_id: active.id,
+                  message_id: id,
+                  emoji,
+                })
+              }
+              onRevealQuote={() => setSearchText("")}
               user={user}
               typing={(typing[active.id] || []).some((id) => id !== user.id)}
             />
@@ -488,12 +557,13 @@ export default function Home() {
           onClose={() => setModal(null)}
           onUpdate={setUser}
           onLogout={logout}
+          onShortcuts={() => setShortcuts(true)}
         />
       )}
-      {modal === "video" && <ComingSoonModal onClose={() => setModal(null)} />}
       {phase === "incoming_ringing" && caller && (
         <IncomingCallModal
           caller={caller}
+          callType={callType}
           joining={joining}
           onAccept={voice.accept}
           onDecline={() => voice.hangup()}
@@ -505,6 +575,7 @@ export default function Home() {
         <ActiveCallOverlay
           self={user}
           onMute={voice.toggleMute}
+          onCamera={voice.toggleVideo}
           onHangup={() => voice.hangup()}
           onPlayAudio={() => void voice.playRemote()}
         />
@@ -531,9 +602,14 @@ export default function Home() {
         <GroupCallOverlay
           self={user}
           onMute={voice.group.toggleMute}
+          onCamera={voice.group.toggleVideo}
+          remoteVideos={voice.group.remoteVideos}
           onLeave={() => voice.group.leave()}
           onEnableAudio={() => void voice.group.enableAudio()}
         />
+      )}
+      {shortcuts && (
+        <KeyboardShortcutsModal onClose={() => setShortcuts(false)} />
       )}
       <ToastContainer />
     </main>

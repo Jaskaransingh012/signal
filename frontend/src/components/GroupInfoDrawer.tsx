@@ -6,11 +6,14 @@ import {
   MoreVertical,
   Shield,
   ShieldMinus,
+  Timer,
   UserPlus,
   UserRoundMinus,
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { timerOptions } from "@/lib/messagePolish";
+import { useChatStore } from "@/store/useChatStore";
 import type { Conversation, GroupRole, User } from "@/types";
 import { AddGroupMemberModal } from "./AddGroupMemberModal";
 import { ContactIdentity } from "./ContactIdentity";
@@ -31,6 +34,7 @@ export function GroupInfoDrawer({
   const [confirmRemoval, setConfirmRemoval] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savingTimer, setSavingTimer] = useState(false);
   const menuRoot = useRef<HTMLDivElement>(null);
   const isGroup = chat.type === "group";
   const admins = chat.members.filter((member) => member.role === "admin");
@@ -55,7 +59,11 @@ export function GroupInfoDrawer({
         close();
     };
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (
+        event.key === "Escape" &&
+        !document.querySelector("[data-escape-dialog]")
+      ) {
+        event.preventDefault();
         menuRoot.current?.querySelector("button")?.focus();
         close();
       }
@@ -94,6 +102,24 @@ export function GroupInfoDrawer({
     }
   }
 
+  async function changeTimer(value: string) {
+    setSavingTimer(true);
+    setError("");
+    try {
+      const result = await api.setDisappearingTimer(
+        chat.id,
+        Number(value) || null,
+      );
+      useChatStore
+        .getState()
+        .setDisappearingTimer(chat.id, result.disappearing_timer_seconds);
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setSavingTimer(false);
+    }
+  }
+
   return (
     <aside
       aria-label="Chat info"
@@ -115,6 +141,28 @@ export function GroupInfoDrawer({
         <h3 className="mt-3 break-words font-bold">{chat.name}</h3>
         {isGroup && (
           <p className="text-sm text-[#666]">{members.length} members</p>
+        )}
+      </div>
+      <div className="mb-4 rounded-xl bg-[#f5f7fb] px-3 py-2.5">
+        <label className="flex flex-wrap items-center gap-2 text-sm font-medium">
+          <Timer size={17} className="text-[#2C6BED]" /> Disappearing messages
+          <select
+            value={chat.disappearing_timer_seconds ?? 0}
+            disabled={savingTimer || (isGroup && !canManage)}
+            onChange={(event) => void changeTimer(event.target.value)}
+            className="ml-auto rounded-lg border border-[#dce3ef] bg-white px-2 py-1 text-xs disabled:text-[#64748b]"
+          >
+            {timerOptions.map(([seconds, title]) => (
+              <option key={seconds} value={seconds}>
+                {title}
+              </option>
+            ))}
+          </select>
+        </label>
+        {isGroup && !canManage && (
+          <p className="mt-1 text-xs text-[#555]">
+            Only admins can change this
+          </p>
         )}
       </div>
       {canManage && (

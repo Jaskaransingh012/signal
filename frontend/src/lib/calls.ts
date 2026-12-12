@@ -1,4 +1,9 @@
-import type { CallDirection, CallMessage, CallStatus } from "@/types/calls";
+import type {
+  CallDirection,
+  CallMessage,
+  CallStatus,
+  CallType,
+} from "@/types/calls";
 
 export function callMetadata(content: string): CallMessage | null {
   try {
@@ -20,18 +25,22 @@ export const callDuration = (seconds: number) =>
     .filter(Boolean)
     .join(" ");
 
-export function callLabel(status: CallStatus, direction: CallDirection) {
+export function callLabel(
+  status: CallStatus,
+  direction: CallDirection,
+  type: CallType = "voice",
+) {
   switch (status) {
     case "completed":
       return direction === "outgoing"
-        ? "Outgoing voice call"
-        : "Incoming voice call";
+        ? `Outgoing ${type} call`
+        : `Incoming ${type} call`;
     case "missed":
-      return "Missed voice call";
+      return `Missed ${type} call`;
     case "declined":
-      return "Declined voice call";
+      return `Declined ${type} call`;
     case "canceled":
-      return "Canceled voice call";
+      return `Canceled ${type} call`;
     case "busy":
       return "Busy";
   }
@@ -51,8 +60,8 @@ export function callIceServers(): RTCIceServer[] {
   return servers;
 }
 
-export function groupCallLabel(status: CallStatus) {
-  if (status === "missed") return "Missed group voice call";
-  if (status === "canceled") return "Canceled group voice call";
-  return "Group voice call";
+export function groupCallLabel(status: CallStatus, type: CallType = "voice") {
+  if (status === "missed") return `Missed group ${type} call`;
+  if (status === "canceled") return `Canceled group ${type} call`;
+  return `Group ${type} call`;
 }

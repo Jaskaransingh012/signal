@@ -52,5 +52,5 @@ UPLOAD_DIR = Path(
 
 
 MAX_GROUP_CALL_PARTICIPANTS = int(os.getenv("MAX_GROUP_CALL_PARTICIPANTS", "6"))
-if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 51:
-    raise RuntimeError("MAX_GROUP_CALL_PARTICIPANTS must be between 1 and 51")
+if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 6:
+    raise RuntimeError("MAX_GROUP_CALL_PARTICIPANTS must be between 1 and 6")

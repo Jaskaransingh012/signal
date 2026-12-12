@@ -10,6 +10,7 @@ from app.models import (
     MessageReceipt,
     User,
 )
+from app.services.message_state import message_details, visible_message
 
 
 def member_or_403(
@@ -62,6 +63,7 @@ def message_dict(
     msg: Message,
     statuses: list[str] | None = None,
     attachments: list[MessageAttachment] | None = None,
+    details: tuple | None = None,
 ) -> dict:
     if statuses is None:
         receipts = db.scalars(
@@ -76,6 +78,9 @@ def message_dict(
         )
     rank = {"sent": 0, "delivered": 1, "read": 2}
     status = min(statuses, key=lambda s: rank[s], default="sent")
+    reactions, reply_to = (
+        details if details is not None else message_details(db, [msg])[msg.id]
+    )
     return {
         "id": msg.id,
         "conversation_id": msg.conversation_id,
@@ -86,6 +91,9 @@ def message_dict(
         "created_at": msg.created_at,
         "status": status,
         "attachments": [attachment_dict(a) for a in attachments],
+        "reactions": reactions,
+        "reply_to": reply_to,
+        "expires_at": msg.expires_at,
     }
 
 
@@ -98,7 +106,7 @@ def conversation_dict(db: Session, chat: Conversation, user_id: str) -> dict:
     ).all()
     latest = db.scalar(
         select(Message)
-        .where(Message.conversation_id == chat.id)
+        .where(Message.conversation_id == chat.id, visible_message())
         .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(1)
     )
@@ -109,6 +117,7 @@ def conversation_dict(db: Session, chat: Conversation, user_id: str) -> dict:
             Message.conversation_id == chat.id,
             MessageReceipt.user_id == user_id,
             MessageReceipt.status != "read",
+            visible_message(),
         )
         .with_only_columns(func.count())
     )
@@ -126,4 +135,5 @@ def conversation_dict(db: Session, chat: Conversation, user_id: str) -> dict:
         ],
         "last_message": message_dict(db, latest) if latest else None,
         "unread_count": unread or 0,
+        "disappearing_timer_seconds": chat.disappearing_timer_seconds,
     }

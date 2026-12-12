@@ -25,6 +25,26 @@ export type Message = {
   client_temp_id: string | null;
   created_at: string;
   status: "unconfirmed" | "sending" | "sent" | "delivered" | "read";
+  reactions?: MessageReaction[];
+  reply_to?: MessageQuote | null;
+  expires_at?: string | null;
+};
+export type MessageReaction = {
+  emoji: string;
+  user_id: string;
+  display_name: string;
+  avatar_color: string;
+  avatar_initials: string;
+};
+export type MessageQuote = {
+  id: string | null;
+  sender_id: string | null;
+  sender_name: string | null;
+  content: string;
+  message_type: Message["message_type"] | null;
+  attachment_name: string | null;
+  expires_at?: string | null;
+  is_unavailable: boolean;
 };
 export type Conversation = {
   id: string;
@@ -36,6 +56,7 @@ export type Conversation = {
   last_message: Message | null;
   unread_count: number;
   active_call?: ActiveGroupCallSummary | null;
+  disappearing_timer_seconds?: number | null;
 };
 export type SocketEvent = { type: string; [key: string]: unknown };
 export type Attachment = {

@@ -15,10 +15,17 @@ from app.models import (
     User,
     now,
 )
-from app.schemas import DirectCreate, GroupCreate, MemberCreate, MemberRoleUpdate
+from app.schemas import (
+    DirectCreate,
+    GroupCreate,
+    MemberCreate,
+    MemberRoleUpdate,
+    TimerUpdate,
+)
 from app.services.chat import conversation_dict, member_or_403, message_dict, user_dict
 from app.services.group_call_manager import group_calls
 from app.services.listing import list_for_user
+from app.services.message_state import TIMER_LABELS, conversation_users
 from app.services.user_lookup import USER_NOT_FOUND, find_user_by_identifier
 from app.services.ws_manager import manager
 
@@ -33,7 +40,7 @@ async def list_conversations(
     for chat in chats:
         if chat["type"] == "group":
             room = group_calls.by_conversation.get(chat["id"])
-            chat["active_call"] = room.summary() if room else None
+            chat["active_call"] = room.snapshot() if room else None
     return chats
 
 
@@ -164,6 +171,47 @@ def group_message(
     return message_dict(db, message)
 
 
+@router.patch("/{chat_id}/disappearing-timer")
+async def change_timer(
+    chat_id: str,
+    body: TimerUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    member_or_403(db, chat_id, user.id)
+    seconds = body.timer_seconds
+    if seconds is not None and seconds not in TIMER_LABELS:
+        raise HTTPException(400, "Unsupported disappearing message timer")
+    chat = db.scalar(
+        update(Conversation)
+        .where(Conversation.id == chat_id)
+        .values(id=Conversation.id)
+        .returning(Conversation)
+    )
+    member = member_or_403(db, chat_id, user.id)
+    if chat.type == "group" and member.role != "admin":
+        raise HTTPException(403, "Only admins can change this")
+    event = {
+        "type": "conversation:timer_updated",
+        "conversation_id": chat_id,
+        "disappearing_timer_seconds": seconds,
+    }
+    if chat.disappearing_timer_seconds == seconds:
+        return event
+    chat.disappearing_timer_seconds = seconds
+    peers = conversation_users(db, chat_id)
+    change = (
+        "turned off disappearing messages"
+        if seconds is None
+        else (f"set disappearing messages to {TIMER_LABELS[seconds]}")
+    )
+    message = group_message(db, chat, user.id, f"{user.display_name} {change}", peers)
+    db.commit()
+    await manager.broadcast(peers, event)
+    await manager.broadcast(peers, {"type": "message:new", "message": message})
+    return event
+
+
 async def publish_group(
     result: dict, *, added_ids=(), message: dict | None = None
 ) -> None:
@@ -179,7 +227,7 @@ async def publish_group(
                 **{
                     key: value for key, value in result.items() if key != "unread_count"
                 },
-                "active_call": room.summary() if room else None,
+                "active_call": room.snapshot() if room else None,
             },
             "members": members,
             "added_user_ids": sorted(added_ids),
