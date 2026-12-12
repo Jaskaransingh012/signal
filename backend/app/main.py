@@ -11,9 +11,10 @@ from app.core.config import ALLOWED_ORIGINS, DEMO_MODE, PRODUCTION, UPLOAD_DIR
 from app.core.database import SessionLocal, engine
 from app.core.logging_filters import configure_logs
 from app.core.rate_limit import allowed
-from app.core.seed import seed, seed_media
+from app.core.seed import seed, seed_calls, seed_media
 from app.models import User
-from app.routers import auth, contacts, conversations, messages, ws
+from app.routers import auth, calls, contacts, conversations, messages, ws
+from app.services.call_manager import recover_calls
 
 
 @asynccontextmanager
@@ -23,8 +24,10 @@ async def lifespan(_: FastAPI):
     with SessionLocal.begin() as db:
         db.execute(update(User).where(User.is_online.is_(True)).values(is_online=False))
     with SessionLocal() as db:
+        recover_calls(db)
         seed(db)
         if DEMO_MODE:
+            seed_calls(db)
             seed_media(db, UPLOAD_DIR)
     try:
         yield
@@ -117,6 +120,7 @@ app.add_middleware(
 )
 for router in (
     auth.router,
+    calls.router,
     contacts.router,
     conversations.router,
     messages.router,

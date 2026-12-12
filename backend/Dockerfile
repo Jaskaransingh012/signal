@@ -7,4 +7,4 @@ COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./
 USER 10001:10001
-CMD ["uvicorn","app.main:app","--host","0.0.0.0","--workers","1","--ws-max-size","32768","--no-access-log","--no-server-header"]
+CMD ["uvicorn","app.main:app","--host","0.0.0.0","--workers","1","--ws-max-size","65536","--no-access-log","--no-server-header"]

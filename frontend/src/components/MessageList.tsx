@@ -4,6 +4,7 @@ import { api } from "@/lib/api";
 import { useChatStore } from "@/store/useChatStore";
 import { Info } from "lucide-react";
 import type { Conversation, Message, User } from "@/types";
+import { CallMessageBubble } from "./calls/CallMessageBubble";
 import { MessageBubble } from "./MessageBubble";
 const label = (date: string) => {
   const d = new Date(date),
@@ -20,11 +21,13 @@ export function MessageList({
   messages,
   user,
   typing,
+  onCallBack,
 }: {
   chat: Conversation;
   messages: Message[];
   user: User;
   typing: boolean;
+  onCallBack: () => void;
 }) {
   const [loading, setLoading] = useState(false);
   const [complete, setComplete] = useState(false);
@@ -85,6 +88,12 @@ export function MessageList({
                   {m.content}
                 </span>
               </div>
+            ) : m.message_type === "call" ? (
+              <CallMessageBubble
+                message={m}
+                own={m.sender_id === user.id}
+                onCall={onCallBack}
+              />
             ) : (
               <MessageBubble
                 message={m}

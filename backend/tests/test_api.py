@@ -137,12 +137,20 @@ def test_seed_is_idempotent(client):
     from sqlalchemy import func, select
 
     from app.core.database import SessionLocal
-    from app.core.seed import seed
-    from app.models import Message, User
+    from app.core.seed import seed, seed_calls
+    from app.models import CallLog, Message, User
 
+    messages = select(func.count()).select_from(Message)
     with SessionLocal() as db:
-        assert db.scalar(select(func.count()).select_from(User)) == 5
-        assert db.scalar(select(func.count()).select_from(Message)) == 28
+        users = select(func.count()).select_from(User)
+        calls = select(func.count()).select_from(CallLog)
+        seed_messages = messages.where(Message.message_type != "call")
+        call_messages = messages.where(Message.message_type == "call")
+        assert db.scalar(users) == 5
+        assert db.scalar(seed_messages) == 28
+        assert db.scalar(calls) == db.scalar(call_messages) == 3
         seed(db)
-        assert db.scalar(select(func.count()).select_from(User)) == 5
-        assert db.scalar(select(func.count()).select_from(Message)) == 28
+        seed_calls(db)
+        assert db.scalar(users) == 5
+        assert db.scalar(seed_messages) == 28
+        assert db.scalar(calls) == db.scalar(call_messages) == 3

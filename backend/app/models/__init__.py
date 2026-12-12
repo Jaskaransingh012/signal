@@ -186,3 +186,29 @@ class MessageAttachment(Base):
     duration_ms: Mapped[int | None] = mapped_column()
     waveform_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+
+
+class CallLog(Base):
+    __tablename__ = "call_logs"
+    __table_args__ = (
+        CheckConstraint("call_type = 'voice'"),
+        CheckConstraint(
+            "status IN ('ringing','connected','completed','missed','declined','canceled','busy')"
+        ),
+        CheckConstraint("caller_id != callee_id"),
+        CheckConstraint("duration_seconds >= 0"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    caller_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    callee_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    call_type: Mapped[str] = mapped_column(
+        String(10), default="voice", server_default="voice"
+    )
+    status: Mapped[str] = mapped_column(String(10))
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+    answered_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    duration_seconds: Mapped[int] = mapped_column(default=0, server_default="0")

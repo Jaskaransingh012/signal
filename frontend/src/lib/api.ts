@@ -1,3 +1,4 @@
+import type { CallHistoryItem } from "@/types/calls";
 import type { Conversation, Message, User } from "@/types";
 import { useAuthStore, savedSession, type Tokens } from "@/store/useAuthStore";
 export const API_URL = (
@@ -141,6 +142,7 @@ export async function mediaBlob(path: string): Promise<Blob> {
   return new Blob([buf], { type: mimeType });
 }
 export const api = {
+  calls: () => request<CallHistoryItem[]>("/api/calls"),
   upload: (
     id: string,
     file: File,

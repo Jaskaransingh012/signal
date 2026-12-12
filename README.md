@@ -14,7 +14,7 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 alembic upgrade head
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --ws-max-size 32768 --reload
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --ws-max-size 65536 --reload
 ```
 
 In another terminal run
@@ -42,7 +42,7 @@ For an unversioned legacy signal.db, keep a backup and use a fresh database. An 
 export DATABASE_URL="sqlite:///./evaluation-$(date +%s).db"
 export DEMO_MODE=true
 alembic upgrade head
-uvicorn app.main:app --port 8000 --ws-max-size 32768
+uvicorn app.main:app --port 8000 --ws-max-size 65536
 ```
 
 ## Authentication & Security Architecture
@@ -107,7 +107,7 @@ Use separate databases and secrets for evaluation and live deployments. Set thes
 Use backend as the Render web service root and Python 3.12. Build with `pip install -r requirements.txt`. Run `alembic upgrade head` as a pre-deploy command or chain it before the start command. Set the readiness path to /ready.
 
 ```sh
-uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --ws-max-size 32768 --no-access-log
+uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --ws-max-size 65536 --no-access-log
 ```
 
 Use frontend as the Vercel root and the Next.js preset. Build with `npm run build`. Leave server secrets on Render. After deployment, test two distinct browser profiles over HTTPS and WSS, including reload, sign-out and device revocation. Confirm client IP attribution through the hosting proxy. For same-origin deployments omit NEXT_PUBLIC_API_URL and forward /api/* and /ws to FastAPI.
@@ -189,3 +189,58 @@ Upload validation reads in 64 KB chunks, checks magic bytes, rejects SVG, HTML a
 `UPLOAD_DIR` defaults to `backend/uploads` and is created at startup. Set it to an absolute directory with durable storage for Render. The default Render filesystem may lose files on deploy or restart, leaving message metadata with an unavailable attachment. Mount a persistent disk before relying on uploads. A disk is local to one instance, so use one API instance with this storage design. The two seeded media examples are restored if ephemeral bytes disappear. User uploads are not reconstructible after a disk reset. Back up the upload directory alongside the database, and restore both together. Vercel hosts only the frontend and does not need upload storage.
 
 Local tests can use the demo Alice and Bob chat. Drag a PNG onto Alice's chat, add a caption, and check Bob's live bubble. Choose a PDF and download it from Bob's chat. Record a short note, cancel one recording, and send another. Confirm the browser microphone indicator switches off immediately after each action. The backend media security suite and browser upload test cover the upload path. Run `alembic upgrade head` before starting an existing database.
+
+## Voice calls
+
+Open a direct chat and select **Voice call**, or use **Call back** from the chat timeline or the **Calls** tab. During a call you can dock the controls and keep chatting. Incoming calls ring across the recipient's connected tabs. The first tab to accept owns the media session and the others dismiss their prompts. Unanswered calls time out after 35 seconds.
+
+```mermaid
+sequenceDiagram
+    participant A as Caller browser
+    participant WS as FastAPI /ws
+    participant B as Callee browser
+    A->>WS: call:invite (conversation ID)
+    WS-->>A: call:ringing (call ID)
+    WS-->>B: call:incoming (call ID, caller)
+    B->>WS: call:accept (call ID)
+    WS-->>B: call:accepted
+    WS-->>A: call:accepted
+    A->>WS: call:offer and trickle ICE
+    WS-->>B: SDP and ICE for the accepting tab
+    B->>WS: call:answer and trickle ICE
+    WS-->>A: SDP and ICE for the calling tab
+    A<<->>B: Encrypted WebRTC audio (direct or TURN relay)
+    B->>WS: call:end
+    WS-->>A: call:ended and message:new
+    WS-->>B: call:ended and message:new
+```
+
+The WebSocket carries authenticated JSON signaling and mute state. An invite resolves both people from direct-conversation membership. Each subsequent event checks the call ID, the sender's role, and the participating socket. SDP is capped at 32 KiB, ICE candidate objects at 4 KiB, and incoming WebSocket frames at 64 KiB. The browser queues remote ICE candidates during SDP negotiation and keeps the remote audio element mounted while the controls are docked. It requests echo cancellation, noise suppression, and automatic gain control for the microphone.
+
+WebRTC encrypts the audio in transit. The UI labels the Signal-style encryption indicator as simulated because peer identity relies on this app's authenticated signaling. The API stores call metadata and uses a single WebSocket worker for the in-memory active-call registry. Deploy the backend with one worker and one instance. Client signaling and call media require HTTPS in production, with localhost supported for development.
+
+Run `alembic upgrade head` before starting the new backend. Revision `91ca11a8d61f` adds `call_logs`.
+
+| Column | Purpose |
+| --- | --- |
+| `id` | UUID string primary key |
+| `conversation_id` | Indexed reference to the direct conversation |
+| `caller_id`, `callee_id` | Indexed references to the users |
+| `call_type` | `voice` |
+| `status` | `ringing`, `connected`, `completed`, `missed`, `declined`, `canceled`, or `busy` |
+| `started_at`, `answered_at`, `ended_at` | UTC timestamps, with answer and end nullable while a call is in progress |
+| `duration_seconds` | Whole seconds from acceptance to hangup, zero when unanswered |
+
+Authenticated `GET /api/calls` returns the current user's finished calls newest-first with peer details and direction. Completed, missed, declined, and canceled calls also write a `call` message and update the conversation preview. Demo mode adds three sample call records with past timestamps.
+
+### STUN and TURN
+
+The browser uses `stun:stun.l.google.com:19302` and `stun:stun1.l.google.com:19302` by default. Some networks require a TURN relay. To enable one, set all three optional variables at frontend build time, including on Vercel. [WebRTC transport overview](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Protocols)
+
+| Variable | Example or value |
+| --- | --- |
+| `NEXT_PUBLIC_TURN_URL` | `turns:turn.example.com:5349` |
+| `NEXT_PUBLIC_TURN_USERNAME` | Browser-facing relay username |
+| `NEXT_PUBLIC_TURN_CREDENTIAL` | Browser-facing relay credential |
+
+These variables are bundled into the browser client. Use relay credentials intended for client distribution and apply relay quotas. A production TURN setup can issue short-lived credentials through an authenticated endpoint.

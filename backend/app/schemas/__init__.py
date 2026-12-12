@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, field_validator
 
@@ -30,8 +30,15 @@ class ProfileUpdate(BaseModel):
     avatar_color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
+LookupText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+UserId = Annotated[str, StringConstraints(min_length=1, max_length=100)]
+
+
 class ContactCreate(BaseModel):
-    user_id: str
+    user_id: UserId | None = None
+    identifier: LookupText | None = None
+    phone_number: LookupText | None = None
+    username: LookupText | None = None
     nickname: str | None = Field(default=None, max_length=60)
 
 
@@ -45,7 +52,15 @@ class GroupCreate(BaseModel):
 
 
 class MemberCreate(BaseModel):
-    user_id: str
+    user_id: UserId | None = None
+    identifier: LookupText | None = None
+    user_ids: list[UserId] = Field(default_factory=list, max_length=50)
+    identifiers: list[LookupText] = Field(default_factory=list, max_length=50)
+    save_to_contacts: bool = False
+
+
+class MemberRoleUpdate(BaseModel):
+    role: Literal["admin", "member"]
 
 
 class MessageSend(BaseModel):

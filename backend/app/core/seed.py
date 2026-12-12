@@ -231,3 +231,56 @@ def seed_media(db: Session, upload_dir):
         )
         chat.updated_at = now()
     db.commit()
+
+
+def seed_calls(db: Session) -> None:
+    from uuid import NAMESPACE_URL, uuid5
+
+    from app.models import CallLog
+    from app.services.call_manager import timeline_message
+
+    demo = db.scalar(
+        select(User).where(User.auth_kind == "seed", User.display_name == "Alice Chen")
+    )
+    if not demo:
+        return
+    chats = db.scalars(
+        select(Conversation)
+        .join(ConversationMember)
+        .where(
+            ConversationMember.user_id == demo.id,
+            Conversation.type == "direct",
+        )
+        .order_by(Conversation.created_at, Conversation.id)
+    ).all()
+    for chat, (status, duration) in zip(
+        chats, [("completed", 84), ("missed", 0), ("declined", 0)]
+    ):
+        peer_id = db.scalar(
+            select(ConversationMember.user_id)
+            .join(User)
+            .where(
+                ConversationMember.conversation_id == chat.id,
+                ConversationMember.user_id != demo.id,
+                User.auth_kind == "seed",
+            )
+        )
+        log_id = str(uuid5(NAMESPACE_URL, f"messenger-demo-call:{chat.id}"))
+        if not peer_id or db.get(CallLog, log_id):
+            continue
+        ended = chat.created_at - timedelta(days=2)
+        answered = ended - timedelta(seconds=duration) if duration else None
+        log = CallLog(
+            id=log_id,
+            conversation_id=chat.id,
+            caller_id=demo.id if duration else peer_id,
+            callee_id=peer_id if duration else demo.id,
+            started_at=(answered or ended) - timedelta(seconds=12),
+            answered_at=answered,
+            ended_at=ended,
+            status=status,
+            duration_seconds=duration,
+        )
+        db.add(log)
+        timeline_message(db, log, receipt_status="read")
+    db.commit()

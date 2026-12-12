@@ -4,7 +4,13 @@ import { MessageCircle } from "lucide-react";
 import { api, hydrate } from "@/lib/api";
 import { useAuthStore, storageKey, savedSession } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
-import { useWebSocket } from "@/hooks/useWebSocket";
+import { useVoiceCall } from "@/hooks/useVoiceCall";
+import { useCallStore } from "@/store/useCallStore";
+import { callLabel, callMetadata } from "@/lib/calls";
+import { ActiveCallOverlay } from "@/components/calls/ActiveCallOverlay";
+import { IncomingCallModal } from "@/components/calls/IncomingCallModal";
+import { CallsHistoryPanel } from "@/components/calls/CallsHistoryPanel";
+import { ComingSoonModal } from "@/components/ComingSoonModal";
 import type { Conversation, Message } from "@/types";
 import { AuthScreen } from "@/components/AuthScreen";
 import { NavRail } from "@/components/NavRail";
@@ -27,12 +33,19 @@ export default function Home() {
     typing = useChatStore((s) => s.typing),
     connection = useChatStore((s) => s.connection);
   const [loading, setLoading] = useState(true),
-    [modal, setModal] = useState<"add" | "group" | "settings" | null>(null),
+    [tab, setTab] = useState<"chats" | "calls">("chats"),
+    [modal, setModal] = useState<"add" | "group" | "settings" | "video" | null>(
+      null,
+    ),
     [info, setInfo] = useState(false),
     [search, setSearch] = useState(false),
     [searchText, setSearchText] = useState(""),
     [dragging, setDragging] = useState(false);
-  const sendEvent = useWebSocket(),
+  const voice = useVoiceCall();
+  const phase = useCallStore((s) => s.phase);
+  const caller = useCallStore((s) => s.peer);
+  const joining = useCallStore((s) => s.joining);
+  const sendEvent = voice.sendEvent,
     state = useChatStore.getState(),
     active = chats.find((c) => c.id === activeId);
   useEffect(() => {
@@ -43,6 +56,7 @@ export default function Home() {
       setUser(null);
       useChatStore.setState(useChatStore.getInitialState());
       setModal(null);
+      setTab("chats");
       setInfo(false);
       setSearch(false);
       setSearchText("");
@@ -128,6 +142,15 @@ export default function Home() {
     setSearchText("");
     setInfo(false);
     setSearch(false);
+  };
+  const startActiveCall = () => {
+    if (!active || !user) return;
+    if (active.type === "group") {
+      state.setToast("Group voice calls coming soon");
+      return;
+    }
+    const peer = active.members.find((member) => member.id !== user.id);
+    if (peer) voice.startVoiceCall(active.id, peer);
   };
   const sendMedia = async (
     file: File,
@@ -229,15 +252,31 @@ export default function Home() {
   if (!user) return <AuthScreen />;
   return (
     <main className="flex h-screen min-w-[720px] overflow-hidden text-[#1b1b1b]">
-      <NavRail user={user} onSettings={() => setModal("settings")} />
-      <ConversationList
-        chats={chats}
-        activeId={activeId}
+      <audio ref={voice.remoteAudioRef} autoPlay playsInline />
+      <NavRail
         user={user}
-        onSelect={select}
-        onAdd={() => setModal("add")}
-        onGroup={() => setModal("group")}
+        onSettings={() => setModal("settings")}
+        tab={tab}
+        onTab={setTab}
       />
+      {tab === "calls" ? (
+        <CallsHistoryPanel
+          onSelect={select}
+          onCall={(item) => {
+            select(item.conversation_id);
+            voice.startVoiceCall(item.conversation_id, item.peer);
+          }}
+        />
+      ) : (
+        <ConversationList
+          chats={chats}
+          activeId={activeId}
+          user={user}
+          onSelect={select}
+          onAdd={() => setModal("add")}
+          onGroup={() => setModal("group")}
+        />
+      )}
       <section
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("Files")) {
@@ -283,6 +322,8 @@ export default function Home() {
               user={user}
               typing={(typing[active.id] || []).some((id) => id !== user.id)}
               onInfo={() => setInfo(!info)}
+              onVoiceCall={startActiveCall}
+              onVideoCall={() => setModal("video")}
               onSearch={() => {
                 setSearch(!search);
                 setSearchText("");
@@ -302,16 +343,26 @@ export default function Home() {
             <MessageList
               key={"list-" + active.id}
               chat={active}
-              messages={(messages[active.id] || []).filter(
-                (m) =>
-                  !searchText ||
-                  m.content.toLowerCase().includes(searchText.toLowerCase()) ||
-                  m.attachments?.some((a) =>
-                    a.original_filename
-                      .toLowerCase()
-                      .includes(searchText.toLowerCase()),
-                  ),
-              )}
+              messages={(messages[active.id] || []).filter((message) => {
+                if (!searchText) return true;
+                const call =
+                  message.message_type === "call" &&
+                  callMetadata(message.content);
+                const text = call
+                  ? callLabel(
+                      call.status,
+                      message.sender_id === user.id ? "outgoing" : "incoming",
+                    )
+                  : message.content;
+                const query = searchText.toLowerCase();
+                return (
+                  text.toLowerCase().includes(query) ||
+                  message.attachments?.some((item) =>
+                    item.original_filename.toLowerCase().includes(query),
+                  )
+                );
+              })}
+              onCallBack={startActiveCall}
               user={user}
               typing={(typing[active.id] || []).some((id) => id !== user.id)}
             />
@@ -368,6 +419,25 @@ export default function Home() {
           onClose={() => setModal(null)}
           onUpdate={setUser}
           onLogout={logout}
+        />
+      )}
+      {modal === "video" && <ComingSoonModal onClose={() => setModal(null)} />}
+      {phase === "incoming_ringing" && caller && (
+        <IncomingCallModal
+          caller={caller}
+          joining={joining}
+          onAccept={voice.accept}
+          onDecline={() => voice.hangup()}
+        />
+      )}
+      {(phase === "outgoing_ringing" ||
+        phase === "connecting" ||
+        phase === "connected") && (
+        <ActiveCallOverlay
+          self={user}
+          onMute={voice.toggleMute}
+          onHangup={() => voice.hangup()}
+          onPlayAudio={() => void voice.playRemote()}
         />
       )}
       <ToastContainer />

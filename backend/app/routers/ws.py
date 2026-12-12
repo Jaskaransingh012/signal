@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 
+from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
@@ -20,6 +21,7 @@ from app.models import (
     now,
 )
 from app.schemas import MessageSend
+from app.services.call_manager import calls
 from app.services.chat import member_or_403, message_dict
 from app.services.presence import presence
 from app.services.receipts import advance, notify
@@ -86,7 +88,7 @@ async def websocket_endpoint(socket: WebSocket):
             raw = frame.get("text")
             if (
                 not raw
-                or len(raw.encode()) > 32768
+                or len(raw.encode()) > 65536
                 or not allowed("events", user_id, 240)
             ):
                 await socket.close(code=1008)
@@ -96,6 +98,31 @@ async def websocket_endpoint(socket: WebSocket):
                 if not isinstance(event, dict):
                     raise TypeError("Object expected")
                 kind = event.get("type")
+                if isinstance(kind, str) and kind.startswith("call:"):
+                    try:
+                        await calls.handle(user_id, socket, kind, event)
+                    except (ValueError, TypeError, HTTPException) as exc:
+                        await manager.send_socket(
+                            socket,
+                            {
+                                "type": "call:error",
+                                "action": kind,
+                                "call_id": event.get("call_id")
+                                if isinstance(event.get("call_id"), str)
+                                and len(event["call_id"]) == 36
+                                else None,
+                                "request_id": event.get("request_id")
+                                if isinstance(event.get("request_id"), str)
+                                and len(event["request_id"]) == 36
+                                else None,
+                                "message": exc.detail
+                                if isinstance(exc, HTTPException)
+                                else "Invalid call event",
+                            },
+                        )
+                    continue
+                if len(raw.encode()) > 32768:
+                    raise ValueError("Invalid event")
                 chat_id = event.get("conversation_id", "")
                 if not isinstance(chat_id, str) or len(chat_id) != 36:
                     raise ValueError
@@ -194,5 +221,9 @@ async def websocket_endpoint(socket: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
-        if manager.disconnect(user_id, socket):
-            await presence(user_id, False)
+        offline = manager.disconnect(user_id, socket)
+        # ASGI can cancel a socket handler while its disconnect is being processed.
+        with CancelScope(shield=True):
+            await calls.disconnected(user_id, socket)
+            if offline and not manager.sockets(user_id):
+                await presence(user_id, False)

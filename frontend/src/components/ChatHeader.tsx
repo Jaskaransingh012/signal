@@ -1,5 +1,5 @@
 "use client";
-import { Search, Info } from "lucide-react";
+import { Search, Info, Phone, Video } from "lucide-react";
 import type { Conversation, User } from "@/types";
 import { Avatar } from "./Avatar";
 export function ChatHeader({
@@ -8,12 +8,16 @@ export function ChatHeader({
   typing,
   onInfo,
   onSearch,
+  onVoiceCall,
+  onVideoCall,
 }: {
   chat: Conversation;
   user: User;
   typing: boolean;
   onInfo: () => void;
   onSearch: () => void;
+  onVoiceCall: () => void;
+  onVideoCall: () => void;
 }) {
   const other = chat.members.find((m) => m.id !== user.id) || chat.members[0];
   const subtitle = typing
@@ -44,6 +48,12 @@ export function ChatHeader({
         </p>
       </div>
       <div className="flex gap-5 text-[#555]">
+        <button title="Voice call" onClick={onVoiceCall}>
+          <Phone size={21} />
+        </button>
+        <button title="Video call" onClick={onVideoCall}>
+          <Video size={21} />
+        </button>
         <button title="Search in chat" onClick={onSearch}>
           <Search size={21} />
         </button>

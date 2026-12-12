@@ -1,10 +1,16 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { API_URL, api } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
+import type { CallSignal } from "@/types/calls";
 import type { Message } from "@/types";
-export function useWebSocket() {
+export function useWebSocket(
+  onCall: (signal: CallSignal) => void,
+  onDisconnect: () => void,
+) {
+  const dispatchCall = useEffectEvent(onCall);
+  const disconnectCall = useEffectEvent(onDisconnect);
   const user = useAuthStore((s) => s.user);
   const socket = useRef<WebSocket | null>(null);
   useEffect(() => {
@@ -49,6 +55,11 @@ export function useWebSocket() {
         } catch {
           return;
         }
+        if (!data || typeof data.type !== "string") return;
+        if (data.type.startsWith("call:")) {
+          dispatchCall(data as CallSignal);
+          return;
+        }
         const state = useChatStore.getState();
         if (data.type === "error") state.setToast(data.message);
         if (data.type === "message:new") {
@@ -69,7 +80,8 @@ export function useWebSocket() {
                   conversation_id: msg.conversation_id,
                 }),
               );
-            } else state.setToast("New message in another chat");
+            } else if (msg.message_type !== "call")
+              state.setToast("New message in another chat");
           }
         }
         if (data.type === "receipt:update")
@@ -125,6 +137,7 @@ export function useWebSocket() {
       ws.onclose = (e) => {
         if (disposed) return;
         socket.current = null;
+        disconnectCall();
         if (e.code === 4401) {
           // A local logout may have closed the socket before its HTTP response arrived.
           if (!useAuthStore.getState().signingOut)
@@ -143,12 +156,12 @@ export function useWebSocket() {
       socket.current = null;
     };
   }, [user?.id]);
-  return (event: Record<string, unknown>) => {
+  return useCallback((event: Record<string, unknown>) => {
     if (socket.current?.readyState === WebSocket.OPEN) {
       socket.current.send(JSON.stringify(event));
       return true;
     }
     useChatStore.getState().setToast("Reconnecting. Please try again.");
     return false;
-  };
+  }, []);
 }

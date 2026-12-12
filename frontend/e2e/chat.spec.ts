@@ -262,3 +262,178 @@ voiceTest(
     }
   },
 );
+
+voiceTest(
+  "voice call negotiates early ICE, stays live when docked, and releases the microphone",
+  async ({ page, browser }) => {
+    const other = await browser.newPage();
+    const watchMic = (tab: Page) =>
+      tab.addInitScript(() => {
+        const original = navigator.mediaDevices.getUserMedia.bind(
+          navigator.mediaDevices,
+        );
+        const tracks: MediaStreamTrack[] = [];
+        Reflect.set(window, "callTestTracks", tracks);
+        navigator.mediaDevices.getUserMedia = async (constraints) => {
+          if (Reflect.get(window, "callTestDenyMic")) {
+            throw new DOMException("Denied by test", "NotAllowedError");
+          }
+          const stream = await original(constraints);
+          tracks.push(...stream.getAudioTracks());
+          return stream;
+        };
+      });
+    const microphone = (tab: Page) =>
+      tab.evaluate(() =>
+        (Reflect.get(window, "callTestTracks") as MediaStreamTrack[]).map(
+          (track) => track.readyState,
+        ),
+      );
+    let reordered = false;
+    let delayOffer = false;
+    try {
+      await watchMic(page);
+      await watchMic(other);
+      await other.routeWebSocket(/\/ws\?/, (route) => {
+        const server = route.connectToServer();
+        let offer: string | Buffer | undefined;
+        let offerDelivered = false;
+        let fallback: ReturnType<typeof setTimeout> | undefined;
+        server.onMessage((message) => {
+          const event = JSON.parse(message.toString());
+          if (delayOffer && event.type === "call:offer") {
+            offer = message;
+            fallback = setTimeout(() => {
+              if (offer) route.send(offer);
+              offer = undefined;
+              offerDelivered = true;
+            }, 2000);
+            return;
+          }
+          route.send(message);
+          if (delayOffer && event.type === "call:ice" && !offerDelivered) {
+            reordered = true;
+            if (offer) {
+              clearTimeout(fallback);
+              route.send(offer);
+              offer = undefined;
+              offerDelivered = true;
+            }
+          }
+        });
+        route.onClose(() => {
+          clearTimeout(fallback);
+          server.close();
+        });
+      });
+      await demoLogin(page, "alice");
+      await demoLogin(other, "bob");
+      await page.getByRole("button", { name: /Bob Rivera/ }).click();
+      await other.getByRole("button", { name: /Alice Chen/ }).click();
+
+      const start = () =>
+        page.getByTitle("Voice call", { exact: true }).click();
+      const incoming = other.getByRole("dialog", {
+        name: "Incoming voice call",
+      });
+      await start();
+      await expect(incoming).toBeVisible();
+      await expect.poll(() => microphone(page)).toEqual(["live"]);
+      await page.getByTitle("End call").click();
+      await expect(incoming).toHaveCount(0);
+      await expect.poll(() => microphone(page)).toEqual(["ended"]);
+
+      await start();
+      await expect(incoming).toBeVisible();
+      await expect.poll(() => microphone(page)).toEqual(["ended", "live"]);
+      await other.getByTitle("Decline call").click();
+      await expect(
+        page.getByRole("dialog", { name: "Voice call" }),
+      ).toHaveCount(0);
+      await expect.poll(() => microphone(page)).toEqual(["ended", "ended"]);
+      await expect.poll(() => microphone(other)).toEqual([]);
+
+      await other.evaluate(() => Reflect.set(window, "callTestDenyMic", true));
+      await start();
+      await expect(incoming).toBeVisible();
+      await expect
+        .poll(() => microphone(page))
+        .toEqual(["ended", "ended", "live"]);
+      await incoming.getByTitle("Accept call").click();
+      await expect(
+        other.getByText(/Microphone permission was denied/),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("dialog", { name: "Voice call" }),
+      ).toHaveCount(0);
+      await expect
+        .poll(() => microphone(page))
+        .toEqual(["ended", "ended", "ended"]);
+      await other.evaluate(() => Reflect.set(window, "callTestDenyMic", false));
+
+      delayOffer = true;
+      await start();
+      await incoming.getByTitle("Accept call").click();
+      const room = other.getByRole("dialog", { name: "Voice call" });
+      await expect(room.getByTitle("Mute microphone")).toBeEnabled({
+        timeout: 15000,
+      });
+      const audio = other.locator("main > audio");
+      const currentTime = () =>
+        audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+      await expect.poll(currentTime).toBeGreaterThan(0.2);
+      expect(reordered).toBe(true);
+
+      await audio.evaluate((element) => {
+        element.dataset.callTest = "persistent";
+      });
+      await other.getByTitle("Minimize call").click();
+      const bar = other.getByRole("region", { name: "Active call mini-bar" });
+      await expect(bar).toBeVisible();
+      await expect(audio).toHaveAttribute("data-call-test", "persistent");
+      const timeAtDock = await currentTime();
+      await other
+        .getByLabel("Message", { exact: true })
+        .fill("Still on the call");
+      await other.getByTitle("Send message").click();
+      await expect.poll(currentTime).toBeGreaterThan(timeAtDock + 0.2);
+      await bar.getByTitle("Mute microphone").click();
+      await expect(page.getByText("Peer muted", { exact: true })).toBeVisible();
+      await bar.getByTitle("Expand call").click();
+      await expect(room).toBeVisible();
+      await expect(audio).toHaveAttribute("data-call-test", "persistent");
+
+      await room.getByTitle("End call").click();
+      await expect.poll(() => microphone(other)).toEqual(["ended"]);
+      await expect
+        .poll(() => microphone(page))
+        .toEqual(["ended", "ended", "ended", "ended"]);
+      await expect(
+        other.getByText("Incoming voice call", { exact: true }).last(),
+      ).toBeVisible();
+      await other.getByTitle("Calls", { exact: true }).click();
+      const history = other.locator("aside");
+      await expect(
+        history.getByText(/Incoming voice call/).first(),
+      ).toBeVisible();
+      await expect(
+        history.getByRole("button", { name: "Missed", exact: true }),
+      ).toBeVisible();
+
+      delayOffer = false;
+      await history
+        .getByTitle("Call Alice Chen", { exact: true })
+        .first()
+        .click();
+      await page.getByTitle("Accept call").click();
+      await expect(room.getByTitle("Mute microphone")).toBeEnabled({
+        timeout: 15000,
+      });
+      await page.close();
+      await expect(room).toHaveCount(0);
+      await expect.poll(() => microphone(other)).toEqual(["ended", "ended"]);
+    } finally {
+      await other.close();
+    }
+  },
+);

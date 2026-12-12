@@ -15,7 +15,7 @@ export type Message = {
   conversation_id: string;
   sender_id: string;
   content: string;
-  message_type: "text" | "system" | "image" | "file" | "voice";
+  message_type: "text" | "system" | "image" | "file" | "voice" | "call";
   attachments: Attachment[];
   client_temp_id: string | null;
   created_at: string;

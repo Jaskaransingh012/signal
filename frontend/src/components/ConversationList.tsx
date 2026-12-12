@@ -2,9 +2,16 @@
 import { useState } from "react";
 import { Search, SquarePen, UsersRound, CheckCheck } from "lucide-react";
 import type { Conversation, User } from "@/types";
+import { callClock, callLabel, callMetadata } from "@/lib/calls";
 import { Avatar } from "./Avatar";
 const preview = (message: Conversation["last_message"]) => {
   if (!message) return "Start a conversation";
+  if (message.message_type === "call") {
+    const call = callMetadata(message.content);
+    if (call?.status === "completed")
+      return `📞 Voice call (${callClock(call.duration_seconds)})`;
+    return `📞 ${call ? callLabel(call.status, "incoming") : "Voice call"}`;
+  }
   const item = message.attachments?.[0];
   if (message.message_type === "image")
     return "📷 " + (message.content || "Photo");
@@ -128,9 +135,10 @@ export function ConversationList({
                     </time>
                   </div>
                   <div className="mt-1 flex items-center gap-1 text-[13px] text-[#777]">
-                    {chat.last_message?.sender_id === user.id && (
-                      <CheckCheck size={14} />
-                    )}
+                    {chat.last_message?.sender_id === user.id &&
+                      chat.last_message.message_type !== "call" && (
+                        <CheckCheck size={14} />
+                      )}
                     <span className="truncate">
                       {preview(chat.last_message)}
                     </span>

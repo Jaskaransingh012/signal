@@ -52,15 +52,28 @@ class ConnectionManager:
             with suppress(RuntimeError, OSError):
                 await socket.close(code=4401)
 
+    def sockets(self, user_id: str) -> list[WebSocket]:
+        return [
+            socket
+            for socket in self.connections.get(user_id, ())
+            if socket in self.sessions and self.expiry[socket] > time()
+        ]
+
+    async def send_socket(self, socket: WebSocket, event: dict) -> bool:
+        if socket not in self.sessions or self.expiry[socket] <= time():
+            return False
+        try:
+            await asyncio.wait_for(socket.send_json(jsonable_encoder(event)), 5)
+        except Exception:  # noqa: BLE001 - dead sockets can fail in multiple ways
+            self.sessions.pop(socket, None)
+            with suppress(RuntimeError, OSError):
+                await socket.close(code=1011)
+            return False
+        return True
+
     async def send(self, user_id: str, event: dict) -> None:
-        for socket in list(self.connections.get(user_id, ())):
-            try:
-                if socket in self.sessions and self.expiry[socket] > time():
-                    await asyncio.wait_for(socket.send_json(jsonable_encoder(event)), 5)
-            except Exception:  # noqa: BLE001 - dead sockets can fail in multiple ways
-                self.sessions.pop(socket, None)
-                with suppress(RuntimeError, OSError):
-                    await socket.close(code=1011)
+        for socket in self.sockets(user_id):
+            await self.send_socket(socket, event)
 
     async def broadcast(
         self, user_ids: list[str], event: dict, exclude: str | None = None
