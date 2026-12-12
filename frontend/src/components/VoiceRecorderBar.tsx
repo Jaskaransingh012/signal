@@ -16,160 +16,187 @@ export function VoiceRecorderBar({
   const [elapsed, setElapsed] = useState(0),
     [ready, setReady] = useState(false),
     [levels, setLevels] = useState<number[]>(Array(36).fill(0.08));
-  const stream = useRef<MediaStream | null>(null),
-    recorder = useRef<MediaRecorder | null>(null),
-    context = useRef<AudioContext | null>(null),
-    frame = useRef<number>(0),
-    timer = useRef<ReturnType<typeof setInterval> | null>(null),
-    start = useRef(0),
-    wave = useRef<number[]>([]),
-    chunks = useRef<Blob[]>([]),
-    finished = useRef(false);
+  const stop = useRef<((send: boolean) => void) | null>(null);
 
-  const release = () => {
-    if (timer.current) {
-      clearInterval(timer.current);
-      timer.current = null;
-    }
-    if (frame.current) {
-      cancelAnimationFrame(frame.current);
-      frame.current = 0;
-    }
-    stream.current?.getTracks().forEach((track) => track.stop());
-    stream.current = null;
-    void context.current?.close().catch(() => {});
-    context.current = null;
-  };
+  useEffect(() => {
+    let live = true;
+    let finished = false;
+    let duration = 0;
+    let startedAt = 0;
+    let stream: MediaStream | undefined;
+    let device: MediaRecorder | undefined;
+    let audio: AudioContext | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let frame: number | undefined;
+    const chunks: Blob[] = [];
+    const wave: number[] = [];
 
-  const stop = (send: boolean) => {
-    if (finished.current) return;
-    finished.current = true;
-    const duration = Math.max(
-      1,
-      Math.min(300000, Date.now() - (start.current || Date.now())),
-    );
-    const device = recorder.current;
-    if (send && device && device.state !== "inactive") {
-      device.onstop = () => {
-        if (!chunks.current.length) {
-          onError("Recording was empty");
-          onCancel();
-          return;
-        }
-        const mime = device.mimeType || "audio/webm";
-        const ext = mime.includes("mp4")
-          ? "m4a"
-          : mime.includes("ogg")
-            ? "ogg"
-            : "webm";
-        onSend({
-          file: new File(chunks.current, `voice-note.${ext}`, {
-            type: mime,
-          }),
-          duration_ms: duration,
-          waveform: wave.current.length
-            ? Array.from(
-                { length: 36 },
-                (_, i) =>
-                  wave.current[
-                    Math.min(
-                      wave.current.length - 1,
-                      Math.floor((i * wave.current.length) / 36),
-                    )
-                  ],
-              )
-            : Array(36).fill(0.05),
-        });
-      };
-      device.stop();
+    function release() {
+      clearInterval(timer);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      stream?.getTracks().forEach((track) => track.stop());
+      stream = undefined;
+      void audio?.close().catch(() => {});
+      audio = undefined;
+    }
+
+    function fail(message: string) {
+      finished = true;
       release();
-    } else {
+      onError(message);
+      onCancel();
+    }
+
+    function finish(send: boolean) {
+      if (finished) return;
+      finished = true;
+      setReady(false);
+      clearInterval(timer);
+      if (send && device?.state === "recording") {
+        duration = Math.max(1, Math.min(300000, Date.now() - startedAt));
+        device.stop();
+        return;
+      }
       if (device && device.state !== "inactive") device.stop();
       release();
       onCancel();
     }
-  };
 
-  useEffect(() => {
-    let mounted = true;
+    stop.current = finish;
+
     async function begin() {
       try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error("Microphone recording is unavailable in this browser");
+        if (
+          !navigator.mediaDevices?.getUserMedia ||
+          typeof MediaRecorder === "undefined"
+        ) {
+          throw new Error(
+            "Microphone recording is unavailable in this browser",
+          );
         }
         const media = await navigator.mediaDevices.getUserMedia({
           audio: true,
         });
-        if (!mounted || finished.current) {
-          media.getTracks().forEach((t) => t.stop());
+        if (!live || finished) {
+          media.getTracks().forEach((track) => track.stop());
           return;
         }
-        stream.current = media;
+        stream = media;
         const types = [
           "audio/webm;codecs=opus",
           "audio/webm",
           "audio/mp4",
           "audio/ogg;codecs=opus",
         ];
-        const mime = types.find((type) => MediaRecorder.isTypeSupported(type));
-        if (!mime) {
-          throw new Error("Voice recording is unavailable in this browser");
-        }
-        const device = new MediaRecorder(media, { mimeType: mime });
-        recorder.current = device;
-        device.ondataavailable = (e) => {
-          if (e.data.size) chunks.current.push(e.data);
+        const preferred = types.find((type) =>
+          MediaRecorder.isTypeSupported?.(type),
+        );
+        const recording = preferred
+          ? new MediaRecorder(media, { mimeType: preferred })
+          : new MediaRecorder(media);
+        device = recording;
+        recording.ondataavailable = ({ data }) => {
+          if (live && data.size > 0) chunks.push(data);
         };
-        device.start(250);
-        const audio = new AudioContext();
-        context.current = audio;
-        if (audio.state === "suspended") await audio.resume().catch(() => {});
-        const analyser = audio.createAnalyser();
-        analyser.fftSize = 1024;
-        audio.createMediaStreamSource(media).connect(analyser);
-        const values = new Uint8Array(analyser.fftSize);
-        start.current = Date.now();
-        setReady(true);
-        let lastSample = 0;
-        let maxLevel = 0.05;
-        function sample() {
-          if (!mounted || finished.current) return;
-          analyser.getByteTimeDomainData(values);
-          let peak = 0;
-          for (const value of values)
-            peak = Math.max(peak, Math.abs(value - 128) / 128);
-          maxLevel = Math.max(maxLevel, Math.max(0.05, Math.min(1, peak * 3)));
-          const now = Date.now();
-          if (now - lastSample >= 90) {
-            lastSample = now;
-            wave.current.push(maxLevel);
-            const nextLevel = maxLevel;
-            maxLevel = 0.05;
-            setLevels((previous) => [...previous.slice(-35), nextLevel]);
+        recording.onerror = () => {
+          if (live) {
+            duration = 0;
+            fail("Microphone recording failed");
           }
-          frame.current = requestAnimationFrame(sample);
-        }
-        sample();
-        timer.current = setInterval(() => {
-          const ms = Date.now() - start.current;
+        };
+        recording.onstop = () => {
+          if (!live) return;
+          release();
+          if (!duration) {
+            if (!finished) fail("Microphone recording stopped unexpectedly");
+            return;
+          }
+          // The recorder delivers its final dataavailable event before stop.
+          const type = chunks[0]?.type || recording.mimeType || preferred || "";
+          const blob = new Blob(chunks, { type });
+          if (blob.size === 0) {
+            fail("Recording was empty");
+            return;
+          }
+          const extensions: Record<string, string> = {
+            "audio/webm": ".webm",
+            "video/webm": ".webm",
+            "audio/mp4": ".m4a",
+            "audio/ogg": ".ogg",
+            "audio/wav": ".wav",
+            "audio/mpeg": ".mp3",
+          };
+          const extension =
+            extensions[type.split(";")[0].trim().toLowerCase()] ?? "";
+          onSend({
+            file: new File([blob], `voice-note${extension}`, {
+              type: blob.type,
+            }),
+            duration_ms: duration,
+            waveform: Array.from(
+              { length: 36 },
+              (_, i) => wave[Math.floor((i * wave.length) / 36)] ?? 0.05,
+            ),
+          });
+        };
+        recording.start(250);
+        startedAt = Date.now();
+        setReady(true);
+        timer = setInterval(() => {
+          const ms = Date.now() - startedAt;
           setElapsed(ms);
-          if (ms >= 300000) stop(true);
+          if (ms >= 300000) finish(true);
         }, 250);
-      } catch (e) {
-        release();
-        if (!mounted) return;
-        onError((e as Error).message || "Microphone access denied");
-        onCancel();
+
+        // Waveform capture can fail independently of the microphone recording.
+        try {
+          audio = new AudioContext();
+          const analyser = audio.createAnalyser();
+          analyser.fftSize = 1024;
+          audio.createMediaStreamSource(media).connect(analyser);
+          if (audio.state === "suspended") void audio.resume().catch(() => {});
+          const values = new Uint8Array(analyser.fftSize);
+          let lastSample = 0;
+          let maxLevel = 0.05;
+          function sample() {
+            if (!live || finished) return;
+            analyser.getByteTimeDomainData(values);
+            let peak = 0;
+            for (const value of values)
+              peak = Math.max(peak, Math.abs(value - 128) / 128);
+            maxLevel = Math.max(
+              maxLevel,
+              Math.max(0.05, Math.min(1, peak * 3)),
+            );
+            const now = Date.now();
+            if (now - lastSample >= 90) {
+              lastSample = now;
+              wave.push(maxLevel);
+              const level = maxLevel;
+              maxLevel = 0.05;
+              setLevels((previous) => [...previous.slice(-35), level]);
+            }
+            frame = requestAnimationFrame(sample);
+          }
+          sample();
+        } catch {
+          void audio?.close().catch(() => {});
+          audio = undefined;
+        }
+      } catch (error) {
+        if (live && !finished) {
+          fail(
+            error instanceof Error ? error.message : "Microphone access denied",
+          );
+        }
       }
     }
     void begin();
+
     return () => {
-      mounted = false;
-      finished.current = true;
-      if (recorder.current && recorder.current.state !== "inactive") {
-        recorder.current.onstop = null;
-        recorder.current.stop();
-      }
+      live = false;
+      stop.current = null;
+      if (device && device.state !== "inactive") device.stop();
       release();
     };
   }, []);
@@ -201,7 +228,7 @@ export function VoiceRecorderBar({
       <button
         type="button"
         title="Cancel recording"
-        onClick={() => stop(false)}
+        onClick={() => stop.current?.(false)}
         className="grid h-9 w-9 place-items-center rounded-full text-red-600 transition hover:bg-red-50"
       >
         <Trash2 size={19} />
@@ -210,7 +237,7 @@ export function VoiceRecorderBar({
         type="button"
         title="Send voice note"
         disabled={!ready}
-        onClick={() => stop(true)}
+        onClick={() => stop.current?.(true)}
         className="grid h-10 w-10 place-items-center rounded-full bg-[#2C6BED] text-white transition hover:bg-[#2359c8] disabled:opacity-50"
       >
         <ArrowUp size={21} />

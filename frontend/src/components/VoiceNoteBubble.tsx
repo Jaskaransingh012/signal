@@ -20,22 +20,21 @@ export function VoiceNoteBubble({
   const audio = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
-  const [duration, setDuration] = useState((item.duration_ms || 0) / 1000);
+  const [mediaDuration, setMediaDuration] = useState<number | null>(null);
   const [rate, setRate] = useState<1 | 1.5 | 2>(1);
+  const duration = mediaDuration ?? (item.duration_ms ?? 0) / 1000;
 
   useEffect(() => {
     if (audio.current) audio.current.playbackRate = rate;
   }, [rate, blobUrl]);
 
-  useEffect(
-    () => () => {
-      if (audio.current) {
-        audio.current.pause();
-        if (active === audio.current) active = null;
-      }
-    },
-    [],
-  );
+  useEffect(() => {
+    const element = audio.current;
+    return () => {
+      element?.pause();
+      if (active === element) active = null;
+    };
+  }, []);
 
   const bars = item.waveform?.length
     ? item.waveform
@@ -50,7 +49,9 @@ export function VoiceNoteBubble({
       element.playbackRate = rate;
       try {
         await element.play();
-      } catch {
+      } catch (error) {
+        console.error("Could not play voice note", item.id, error);
+        if (active === element) active = null;
         setPlaying(false);
       }
     } else {
@@ -59,14 +60,13 @@ export function VoiceNoteBubble({
   };
 
   const seekTo = (nextTime: number) => {
-    const total = duration || (item.duration_ms ? item.duration_ms / 1000 : 0);
-    if (!audio.current || !total) return;
-    const clamped = Math.max(0, Math.min(total, nextTime));
+    if (!audio.current || !blobUrl || !duration) return;
+    const clamped = Math.max(0, Math.min(duration, nextTime));
     audio.current.currentTime = clamped;
     setElapsed(clamped);
   };
 
-  const progress = duration > 0 ? elapsed / duration : 0;
+  const progress = duration > 0 ? Math.min(1, elapsed / duration) : 0;
 
   return (
     <div className="w-[260px] max-w-[72vw]">
@@ -75,14 +75,13 @@ export function VoiceNoteBubble({
         src={blobUrl || undefined}
         preload="auto"
         onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => {
-          if (
-            Number.isFinite(e.currentTarget.duration) &&
-            e.currentTarget.duration > 0
-          ) {
-            setDuration(e.currentTarget.duration);
-          }
-          e.currentTarget.playbackRate = rate;
+        onDurationChange={(e) => {
+          const value = e.currentTarget.duration;
+          setMediaDuration(Number.isFinite(value) && value > 0 ? value : null);
+        }}
+        onEmptied={() => {
+          setMediaDuration(null);
+          setElapsed(0);
         }}
         onPlay={(e) => {
           e.currentTarget.playbackRate = rate;

@@ -133,9 +133,12 @@ export async function mediaBlob(path: string): Promise<Blob> {
     if (response.status === 401 && auth().session === session)
       auth().clear(true);
   }
-  if (!response.ok) throw new Error("Could not load attachment");
+  if (!response.ok)
+    throw new Error(`Could not load attachment (HTTP ${response.status})`);
+  const mimeType = response.headers.get("Content-Type") ?? "";
+  const buf = await response.arrayBuffer();
   if (session !== auth().session) throw new Error("Session changed");
-  return response.blob();
+  return new Blob([buf], { type: mimeType });
 }
 export const api = {
   upload: (

@@ -3,6 +3,8 @@ import json
 import struct
 import zlib
 
+import pytest
+
 from app.core.config import UPLOAD_DIR
 from app.core.database import SessionLocal
 from app.models import Message, MessageAttachment
@@ -41,12 +43,12 @@ def wav():
     )
 
 
-def upload(client, headers, chat_id, name, data, kind, **fields):
+def upload(client, headers, chat_id, name, data, kind, mime="image/png", **fields):
     return client.post(
         f"/api/conversations/{chat_id}/messages/media",
         headers=headers,
         data={"attachment_type": kind, **fields},
-        files={"file": (name, io.BytesIO(data), "image/png")},
+        files={"file": (name, io.BytesIO(data), mime)},
     )
 
 
@@ -136,6 +138,7 @@ def test_voice_and_pdf(client):
         "memo.wav",
         wav(),
         "voice",
+        mime="audio/wav",
         duration_ms="100",
         waveform=json.dumps([0.02, 2] + [0.5] * 34),
     )
@@ -158,6 +161,47 @@ def test_voice_and_pdf(client):
         "attachment"
     )
     assert data.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize(
+    ("name", "declared", "signature", "stored"),
+    [
+        ("memo.webm", "audio/webm;codecs=opus", b"\x1a\x45\xdf\xa3", "audio/webm"),
+        ("memo.webm", " Video/WebM ; codecs=opus", b"\x1a\x45\xdf\xa3", "audio/webm"),
+        ("voice-note", "application/octet-stream", b"\x1a\x45\xdf\xa3", "audio/webm"),
+        ("memo.ogg", "audio/ogg;codecs=opus", b"OggS", "audio/ogg"),
+        ("memo.m4a", "audio/mp4", b"\x00\x00\x00\x18ftypM4A ", "audio/mp4"),
+        ("memo.mp3", "audio/mpeg", b"ID3", "audio/mpeg"),
+        ("memo.mp3", "audio/mpeg", b"\xff\xe3\x44\xc4", "audio/mpeg"),
+    ],
+)
+def test_browser_voice_upload_and_inline_download(
+    client, name, declared, signature, stored
+):
+    alice, bob = auth(client, "alice"), auth(client, "bob")
+    voice = upload(
+        client,
+        alice,
+        chat(client, alice)["id"],
+        name,
+        signature,
+        "voice",
+        mime=declared,
+        client_temp_id="voice-format",
+        duration_ms="100",
+        waveform=json.dumps([0.5] * 36),
+    )
+    assert voice.status_code == 201, voice.text
+    assert voice.json()["client_temp_id"] == "voice-format"
+    attachment = voice.json()["attachments"][0]
+    assert attachment["mime_type"] == stored
+    assert attachment["duration_ms"] == 100
+    assert attachment["waveform"] == [0.5] * 36
+    served = client.get(attachment["url"], headers=bob)
+    assert served.status_code == 200
+    assert served.content == signature
+    assert served.headers["content-type"] == stored
+    assert served.headers["content-disposition"].startswith("inline")
 
 
 def test_spoof_block_size_waveform_and_traversal(client):

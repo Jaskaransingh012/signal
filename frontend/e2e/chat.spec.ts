@@ -190,3 +190,75 @@ test("image and document uploads appear once and download privately", async ({
   ).toHaveCount(1);
   await other.close();
 });
+
+const voiceTest = test.extend({
+  launchOptions: [
+    {
+      args: [
+        "--use-fake-device-for-media-stream",
+        "--use-fake-ui-for-media-stream",
+      ],
+    },
+    { scope: "worker" },
+  ],
+});
+
+voiceTest(
+  "record, upload, and play browser audio in another session",
+  async ({ page, browser }) => {
+    const recipient = await browser.newPage();
+    try {
+      await demoLogin(page, "alice");
+      await demoLogin(recipient, "bob");
+      await page.getByRole("button", { name: /Bob Rivera/ }).click();
+      await recipient.getByRole("button", { name: /Alice Chen/ }).click();
+      const record = page.getByTitle("Record voice note");
+      const send = page.getByTitle("Send voice note");
+      await record.click();
+      await expect(send).toBeEnabled();
+      await page.getByTitle("Cancel recording").click();
+      await expect(record).toBeVisible();
+
+      await record.click();
+      await expect(send).toBeEnabled();
+      await expect(page.getByText("00:02", { exact: true })).toBeVisible();
+      const uploaded = page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/messages/media") &&
+          response.request().method() === "POST",
+      );
+      await send.click();
+      const response = await uploaded;
+      expect(response.status()).toBe(201);
+      expect(response.request().headers()["content-type"]).toMatch(
+        /^multipart\/form-data; boundary=/,
+      );
+      const {
+        attachments: [attachment],
+      } = await response.json();
+      expect(attachment.mime_type).toBe("audio/webm");
+
+      const play = recipient.getByTitle("Play voice note").last();
+      await expect(play).toBeEnabled();
+      const slider = recipient
+        .getByRole("slider", { name: "Seek voice note" })
+        .last();
+      await expect(slider).toHaveAttribute("aria-valuemax", /^[2-9]\d*$/);
+      await slider.click();
+      await expect(slider).toHaveAttribute("aria-valuenow", /^[1-9]\d*$/);
+      await slider.press("ArrowLeft");
+      await play.click();
+      await expect(recipient.getByTitle("Pause voice note")).toBeVisible();
+      await expect
+        .poll(() =>
+          recipient
+            .locator("audio")
+            .last()
+            .evaluate((element: HTMLAudioElement) => element.currentTime),
+        )
+        .toBeGreaterThan(0.2);
+    } finally {
+      await recipient.close();
+    }
+  },
+);

@@ -50,6 +50,7 @@ TEXT_MIMES = {
     ".csv": "text/csv",
     ".json": "application/json",
 }
+VOICE_MIME_ALIASES = {"video/webm": "audio/webm"}
 
 
 def filename(raw: str | None) -> str:
@@ -89,7 +90,9 @@ def _inspect(
         mime = "audio/mp4"
     elif data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         mime = "audio/wav"
-    elif data.startswith(b"ID3") or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+    elif data.startswith(b"ID3") or (
+        len(data) >= 2 and data[0] == 0xFF and data[1] & 0xFE in (0xFA, 0xF2, 0xE2)
+    ):
         mime = "audio/mpeg"
     elif data.startswith(b"%PDF-"):
         mime = "application/pdf"
@@ -124,6 +127,7 @@ def _inspect(
     }:
         raise HTTPException(400, "Image extension does not match")
     if requested == "voice" and extension not in {
+        "",  # A browser-default recorder can omit its MIME type and extension.
         ".webm",
         ".mkv",
         ".ogg",
@@ -157,7 +161,10 @@ def waveform(value: str | None, requested: str) -> str | None:
     if (
         not isinstance(parsed, list)
         or not 10 <= len(parsed) <= 64
-        or any(type(v) not in (int, float) or not math.isfinite(v) for v in parsed)
+        or any(
+            type(v) not in (int, float) or (type(v) is float and not math.isfinite(v))
+            for v in parsed
+        )
     ):
         raise HTTPException(400, "Invalid waveform")
     return json.dumps([round(max(0.05, min(1.0, v)), 3) for v in parsed])
@@ -180,6 +187,12 @@ async def save(upload: UploadFile, requested: str) -> tuple[str, str, str, int]:
     if not first:
         raise HTTPException(400, "Empty attachment")
     mime, text_decoder = _inspect(first, name, requested, final=False)
+    if requested == "voice":
+        declared = (upload.content_type or "").split(";", 1)[0].strip().lower()
+        declared = VOICE_MIME_ALIASES.get(declared, declared)
+        # Magic bytes determine the stored type, including for generic upload headers.
+        if declared.startswith("audio/") and declared in MIME and declared != mime:
+            raise HTTPException(400, "Unsupported or mismatched file type")
     key = str(uuid4()) + MIME[mime]
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = target(key)

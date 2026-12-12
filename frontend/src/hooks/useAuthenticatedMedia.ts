@@ -3,10 +3,10 @@ import { useEffect, useState } from "react";
 import { mediaBlob } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 
-const cache = new Map<string, { url: string; blob: Blob }>();
-const pending = new Map<string, Promise<{ url: string; blob: Blob }>>();
+const cache = new Map<string, string>();
+const pending = new Map<string, Promise<string>>();
 function clear() {
-  for (const item of cache.values()) URL.revokeObjectURL(item.url);
+  for (const url of cache.values()) URL.revokeObjectURL(url);
   cache.clear();
   pending.clear();
 }
@@ -36,7 +36,7 @@ export function useAuthenticatedMedia(path?: string) {
     const key = session + ":" + path;
     const hit = cache.get(key);
     if (hit) {
-      setState({ blobUrl: hit.url, loading: false, error: null });
+      setState({ blobUrl: hit, loading: false, error: null });
       return;
     }
     setState({ blobUrl: null, loading: true, error: null });
@@ -44,20 +44,19 @@ export function useAuthenticatedMedia(path?: string) {
     if (!job) {
       job = mediaBlob(path)
         .then((blob) => {
-          const item = { blob, url: URL.createObjectURL(blob) };
-          cache.set(key, item);
-          pending.delete(key);
-          return item;
+          if (pending.get(key) !== job) throw new Error("Session changed");
+          const url = URL.createObjectURL(blob);
+          cache.set(key, url);
+          return url;
         })
-        .catch((e) => {
-          pending.delete(key);
-          throw e;
+        .finally(() => {
+          if (pending.get(key) === job) pending.delete(key);
         });
       pending.set(key, job);
     }
     job
-      .then((item) => {
-        if (live) setState({ blobUrl: item.url, loading: false, error: null });
+      .then((url) => {
+        if (live) setState({ blobUrl: url, loading: false, error: null });
       })
       .catch((e) => {
         if (live)
@@ -68,6 +67,7 @@ export function useAuthenticatedMedia(path?: string) {
           });
       });
     return () => {
+      // The cache owns the URL across mounts and revokes it on sign-out.
       live = false;
     };
   }, [path, session]);
@@ -76,7 +76,7 @@ export function useAuthenticatedMedia(path?: string) {
     const href = path.startsWith("blob:")
       ? path
       : session
-        ? cache.get(session + ":" + path)?.url
+        ? cache.get(session + ":" + path)
         : undefined;
     if (!href) return;
     const anchor = document.createElement("a");

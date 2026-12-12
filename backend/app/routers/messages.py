@@ -171,11 +171,11 @@ async def upload_media(
                 )
         db.get(Conversation, chat_id).updated_at = now()
         db.commit()
-        result = message_dict(db, message)
     except BaseException:
         db.rollback()
         media_target(key).unlink(missing_ok=True)
         raise
+    result = message_dict(db, message)
     await manager.broadcast(peers, {"type": "message:new", "message": result})
     return result
 
