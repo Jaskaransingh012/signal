@@ -1,4 +1,5 @@
 export function validateApiOrigin(value, production) {
+  if (value === "same-origin") return "";
   if (!value) {
     if (!production) return "http://127.0.0.1:8000";
     throw new Error("NEXT_PUBLIC_API_URL is required for a production build");

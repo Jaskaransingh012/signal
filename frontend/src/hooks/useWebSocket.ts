@@ -79,7 +79,7 @@ export function useWebSocket(
       }
       if (disposed || useAuthStore.getState().user?.id !== user.id) return;
 
-      const url = socketUrl();
+      const url = socketUrl(window.location.origin);
 
       const ws = new WebSocket(url, ["signal", `ticket.${ticket}`]);
       socket.current = ws;

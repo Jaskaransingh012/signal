@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -215,6 +216,15 @@ class MessageAttachment(Base):
     duration_ms: Mapped[int | None] = mapped_column()
     waveform_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+
+
+class MessageAttachmentContent(Base):
+    __tablename__ = "message_attachment_content"
+
+    attachment_id: Mapped[str] = mapped_column(
+        ForeignKey("message_attachments.id", ondelete="CASCADE"), primary_key=True
+    )
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 class CallLog(Base):

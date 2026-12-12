@@ -4,13 +4,36 @@ import math
 import os
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import UPLOAD_DIR
 
 CHUNK = 65536
+
+
+class DatabaseAttachmentResponse(FileResponse):
+    """Serve stored bytes with the same Range and disposition behavior as disk files."""
+
+    def __init__(self, data: bytes, **kwargs):
+        super().__init__("", **kwargs)
+        self.data = data
+
+    async def __call__(self, scope, receive, send):
+        with TemporaryDirectory(dir=UPLOAD_DIR) as directory:
+            path = Path(directory) / "attachment"
+            await run_in_threadpool(path.write_bytes, self.data)
+            self.path = path
+            # The response owns the temporary file, even on a disconnected client.
+            extensions = dict(scope.get("extensions", {}))
+            extensions.pop("http.response.pathsend", None)
+            await super().__call__({**scope, "extensions": extensions}, receive, send)
+
+
 BLOCKED = {
     ".exe",
     ".sh",

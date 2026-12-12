@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.core.config import ALLOWED_ORIGINS, PRODUCTION, UPLOAD_DIR
+from app.core.config import ALLOWED_ORIGINS, PRODUCTION, UPLOAD_DIR, settings
 from app.core.database import SessionLocal, engine
 from app.core.group_call_schema import ensure_sqlite_call_schema
 from app.core.logging import configure_logs, request_id_context
@@ -30,6 +30,7 @@ async def lifespan(_: FastAPI):
     if not PRODUCTION:
         ensure_sqlite_call_schema(engine)
         ensure_sqlite_message_schema(engine)
+    if not PRODUCTION or settings.media_storage == "database":
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not storage_ready():
         raise RuntimeError("UPLOAD_DIR must exist and be writable")
