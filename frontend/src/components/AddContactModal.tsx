@@ -1,9 +1,15 @@
 "use client";
+
 import { useState } from "react";
 import { api } from "@/lib/api";
+import { useUserSearch } from "@/hooks/useUserSearch";
+import { useChatStore } from "@/store/useChatStore";
 import type { Conversation, User } from "@/types";
 import { Modal } from "./Modal";
-import { Avatar } from "./Avatar";
+import { ContactIdentity } from "./ContactIdentity";
+
+const lookupPlaceholder = "Phone number (e.g. +15550102) or username (@bob)";
+
 export function AddContactModal({
   onClose,
   onOpen,
@@ -11,47 +17,123 @@ export function AddContactModal({
   onClose: () => void;
   onOpen: (chat: Conversation) => void;
 }) {
-  const [query, setQuery] = useState(""),
-    [results, setResults] = useState<User[]>([]),
-    [error, setError] = useState("");
-  const search = async (v: string) => {
-    setQuery(v);
-    setResults(v.trim() ? await api.searchUsers(v).catch(() => []) : []);
-  };
-  const choose = async (u: User) => {
+  const [query, setQuery] = useState("");
+  const [nickname, setNickname] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const search = useUserSearch(query);
+
+  async function add(result?: User) {
+    if (busy || (!result && !query.trim())) return;
+    setBusy(true);
+    setError("");
     try {
-      await api.addContact(u.id).catch(() => {});
-      onOpen(await api.direct(u.id));
+      const contact = result?.is_contact
+        ? result
+        : await api.addContact({
+            ...(result ? { user_id: result.id } : { identifier: query.trim() }),
+            nickname: nickname.trim() || undefined,
+          });
+      if (!result?.is_contact)
+        useChatStore
+          .getState()
+          .setToast(`${contact.display_name} added to contacts.`);
+      try {
+        onOpen(await api.direct(contact.id));
+      } catch (openError) {
+        useChatStore
+          .getState()
+          .setToast(
+            result?.is_contact
+              ? (openError as Error).message
+              : "Contact saved. The chat could not be opened.",
+          );
+      }
       onClose();
-    } catch (e) {
-      setError((e as Error).message);
+    } catch (addError) {
+      setError((addError as Error).message);
+    } finally {
+      setBusy(false);
     }
-  };
+  }
+
   return (
-    <Modal title="New conversation" onClose={onClose}>
-      <input
-        autoFocus
-        value={query}
-        onChange={(e) => search(e.target.value)}
-        placeholder="Enter exact username"
-        className="w-full rounded-xl border border-[#ddd] px-4 py-3 outline-none focus:border-[#2C6BED]"
-      />
-      <div className="mt-4 max-h-72 overflow-y-auto">
-        {results.map((u) => (
-          <button
-            key={u.id}
-            onClick={() => choose(u)}
-            className="flex w-full items-center gap-3 rounded-lg p-2 hover:bg-[#f2f2f2]"
-          >
-            <Avatar user={u} />
-            <span className="text-left">
-              <strong>{u.display_name}</strong>
-              <small className="block text-[#777]">@{u.username}</small>
-            </span>
-          </button>
-        ))}
-      </div>
-      {error && <p className="text-sm text-red-600">{error}</p>}
+    <Modal title="Add contact" onClose={onClose}>
+      <p className="mb-4 text-sm text-[#666]">
+        Find someone by phone number or username.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void add();
+        }}
+      >
+        <label className="block text-sm font-medium">
+          Phone or username
+          <input
+            autoFocus
+            value={query}
+            disabled={busy}
+            maxLength={120}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setError("");
+            }}
+            placeholder={lookupPlaceholder}
+            className="mt-1 w-full rounded-xl border border-[#ddd] px-3 py-2.5 outline-none focus:border-[#2C6BED]"
+          />
+        </label>
+        <label className="mt-3 block text-sm font-medium">
+          Nickname <span className="font-normal text-[#666]">(optional)</span>
+          <input
+            value={nickname}
+            maxLength={60}
+            disabled={busy}
+            onChange={(event) => setNickname(event.target.value)}
+            className="mt-1 w-full rounded-xl border border-[#ddd] px-3 py-2.5 outline-none focus:border-[#2C6BED]"
+          />
+        </label>
+        <div className="mt-3 max-h-52 space-y-1 overflow-y-auto">
+          {search.loading && (
+            <p role="status" className="px-1 py-2 text-sm text-[#666]">
+              Searching…
+            </p>
+          )}
+          {search.users.map((user) => (
+            <div
+              key={user.id}
+              className="flex items-center gap-2 rounded-lg p-2 hover:bg-[#f2f2f2]"
+            >
+              <ContactIdentity user={user} />
+              {user.is_contact && (
+                <span className="rounded-full bg-[#e8e8e8] px-2 py-1 text-xs">
+                  Saved
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void add(user)}
+                className="shrink-0 rounded-full px-2.5 py-1.5 text-sm font-semibold text-[#2359bd] hover:bg-[#e3ebff] disabled:opacity-50"
+              >
+                {user.is_contact ? "Open chat" : "Add"}
+              </button>
+            </div>
+          ))}
+        </div>
+        {(error || search.error) && (
+          <p role="alert" className="mt-2 text-sm text-red-700">
+            {error || search.error}
+          </p>
+        )}
+        <button
+          type="submit"
+          disabled={busy || !query.trim()}
+          className="mt-3 w-full rounded-full bg-[#2C6BED] py-2.5 text-sm font-semibold text-white hover:bg-[#2359bd] disabled:opacity-50"
+        >
+          Add Contact
+        </button>
+      </form>
     </Modal>
   );
 }

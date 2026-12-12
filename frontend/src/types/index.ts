@@ -8,7 +8,10 @@ export type User = {
   bio: string;
   is_online: boolean;
   last_seen: string | null;
-  role?: string;
+  role?: GroupRole;
+  phone_number?: string | null;
+  nickname?: string | null;
+  is_contact?: boolean;
 };
 export type Message = {
   id: string;
@@ -41,4 +44,18 @@ export type Attachment = {
   size_bytes: number;
   duration_ms: number | null;
   waveform: number[] | null;
+};
+
+export type GroupRole = "admin" | "member";
+export type GroupMemberInput = {
+  user_id?: string;
+  identifier?: string;
+  user_ids?: string[];
+  identifiers?: string[];
+  save_to_contacts?: boolean;
+};
+export type GroupMemberResult = Conversation & {
+  added_members: User[];
+  skipped_already_in_group: User[];
+  not_found_identifiers: string[];
 };

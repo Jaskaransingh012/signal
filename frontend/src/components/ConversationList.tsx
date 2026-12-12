@@ -115,6 +115,8 @@ export function ConversationList({
             return (
               <button
                 key={chat.id}
+                aria-label={chat.name}
+                aria-current={activeId === chat.id ? "true" : undefined}
                 onClick={() => onSelect(chat.id)}
                 className={`flex w-full gap-3 px-4 py-3 text-left ${activeId === chat.id ? "bg-[#e5e5e5]" : "hover:bg-[#ededed]"}`}
               >

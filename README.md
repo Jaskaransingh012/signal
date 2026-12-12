@@ -27,7 +27,7 @@ npm run dev
 
 1. Open [localhost](http://localhost:3000) in two separate browser profiles. Tabs in one profile share a device session.
 2. Expand **Quick Demo Accounts**. Select Alice Chen in one profile and Bob Rivera in the other. Enter or paste **123456** in each, then select **Verify code**. Their direct chat is already available.
-3. For a fresh account, enter an unused username or phone number. Verify the code and choose a display name, color and optional PIN. Add contacts by exact username. Password accounts can still use **Use a password instead**.
+3. For a fresh account, enter an unused username or phone number. Verify the code and choose a display name, color and optional PIN. Add contacts by phone number or username. Password accounts can still use **Use a password instead**.
 4. Use **Settings → Privacy** to set, change or remove the PIN. A PIN on a shared demo account affects other evaluators. Prefer a new account for PIN tests. **Settings → Active Sessions** shows devices and supports individual or global sign-out.
 
 The backend reads [backend/.env](backend/.env.example) with shell variables taking precedence. The development web client defaults to http://localhost:8000. For a different API set NEXT_PUBLIC_API_URL in frontend/.env.local before starting Next.js.
@@ -175,6 +175,20 @@ Check the migration exit status, API readiness, certificates, cross-browser chat
 - Confirm real delivery, identity verification, account recovery, abuse reporting and data retention before opening registration to the public. Do not use the shared evaluator environment for private data.
 - Monitor failed sign-ins, HTTP 429/5xx responses, socket disconnects, storage growth and backup freshness. Exclude authorization headers, tokens, PINs, codes and message bodies from logs. Test restoration on an isolated instance.
 - Obtain independent security and privacy review before handling sensitive messages. End-to-end confidentiality requires changes to the messaging and key architecture.
+
+## Contacts and group administration
+
+Use **Add contact** to search by display name, phone number, or username. Submit an exact phone number or username to save the contact immediately, with an optional nickname. Phone lookup accepts formatting such as `+1 (555) 010-2`, digits-only forms, and the demo's local form `555-0102`. The lookup ignores username case and one leading `@`. Directory results mark saved contacts and include phone numbers for saved contacts and matching phone lookups.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/users/search?q=...` | Authenticated directory search with `is_contact` on each result. |
+| `POST /api/contacts` | Accepts `identifier`, `phone_number`, `username`, or `user_id`, plus optional `nickname`. Returns `409` for a duplicate, `400` for self, and `404` for an unknown account. |
+| `POST /api/conversations/{id}/members` | Admin-only. Accepts `user_ids`, `identifiers`, or either singular field. Set `save_to_contacts` to also save resolved users to the admin's contacts. Batch responses include `added_members`, `skipped_already_in_group`, and `not_found_identifiers` alongside the conversation. |
+| `PATCH /api/conversations/{id}/members/{user_id}/role` | Admin-only. Accepts `{"role":"admin"}` or `{"role":"member"}`. Repeating the current role leaves the timeline unchanged. |
+| `DELETE /api/conversations/{id}/members/{user_id}` | Admin-only. Removes an existing member. |
+
+In **Chat info**, admins can add several saved contacts together, look up someone by phone or username, and manage roles from each member's action menu. The server locks the group before checking permissions and blocks demotion or removal of the last admin. Group mutations record a system message and push the updated roster to members, including new additions. Removed members receive a dedicated event so their clients close the group immediately.
 
 ## Attachments & Voice Notes
 

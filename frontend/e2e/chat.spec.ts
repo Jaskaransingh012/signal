@@ -437,3 +437,124 @@ voiceTest(
     }
   },
 );
+
+test("add a contact by formatted phone immediately and show it as saved", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByPlaceholder("+14155550123 or alice").fill("lookup_browser");
+  await page.getByText("Send code").click();
+  await page.getByLabel("Verification code").fill("123456");
+  await page.getByText("Verify code").click();
+  await page.getByLabel("Display name").fill("Lookup Tester");
+  await page.getByText("Finish setup").click();
+  await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
+
+  await page.getByTitle("Add contact").click();
+  const dialog = page.getByRole("dialog", { name: "Add contact" });
+  await dialog.getByLabel("Nickname").fill("Bobby");
+  const lookup = dialog.getByLabel("Phone or username");
+  await lookup.fill("+1 (555) 010-2");
+  await lookup.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Bob Rivera" })).toBeVisible();
+
+  await page.getByTitle("Add contact").click();
+  await lookup.fill("@BOB");
+  await expect(dialog.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/\+1 555-0102/)).toBeVisible();
+  await lookup.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "This user is already in your contacts.",
+  );
+});
+
+test("group membership and admin controls update live across sessions", async ({
+  page,
+  browser,
+}) => {
+  const bob = await browser.newPage();
+  const elena = await browser.newPage();
+  try {
+    await demoLogin(page, "alice");
+    await demoLogin(bob, "bob");
+    await demoLogin(elena, "elena");
+    const group = (tab: Page) =>
+      tab.getByRole("button", { name: /Engineering Team/ });
+    for (const tab of [page, bob]) {
+      await group(tab).click();
+      await tab.getByTitle("Chat info").click();
+    }
+    const aliceInfo = page.getByRole("complementary", { name: "Chat info" });
+    const bobInfo = bob.getByRole("complementary", { name: "Chat info" });
+    const bobActions = aliceInfo.getByRole("button", {
+      name: "Actions for Bob Rivera",
+    });
+    await expect(
+      bobInfo.getByRole("button", { name: "Add Members" }),
+    ).toHaveCount(0);
+    await bobActions.click();
+    await expect(aliceInfo.getByText("Make Group Admin")).toBeVisible();
+    await aliceInfo.getByRole("heading", { name: "Members" }).click();
+    await expect(aliceInfo.getByText("Make Group Admin")).toHaveCount(0);
+    await bobActions.click();
+    await aliceInfo.getByRole("button", { name: "Make Group Admin" }).click();
+    await expect(
+      bobInfo.getByRole("button", { name: "Add Members" }),
+    ).toBeVisible();
+    await expect(
+      bob
+        .locator("section")
+        .getByText("Alice Chen made Bob Rivera an admin", { exact: true }),
+    ).toBeVisible();
+
+    await bobInfo.getByRole("button", { name: "Add Members" }).click();
+    const add = bob.getByRole("dialog", { name: "Add members" });
+    await add.getByRole("button", { name: "Phone or username" }).click();
+    await add
+      .getByRole("textbox", { name: "Phone number or username" })
+      .fill("555-0105");
+    await add.getByRole("button", { name: "Add member", exact: true }).click();
+    await expect(group(elena)).toBeVisible();
+    await expect(elena.getByRole("status")).toHaveText(
+      "You were added to Engineering Team",
+    );
+    await group(elena).click();
+    await expect(
+      elena
+        .locator("section")
+        .getByText("Bob Rivera added Elena Brooks", { exact: true }),
+    ).toBeVisible();
+
+    await bobActions.click();
+    await aliceInfo.getByRole("button", { name: "Dismiss as Admin" }).click();
+    await expect(
+      bobInfo.getByRole("button", { name: "Add Members" }),
+    ).toHaveCount(0);
+    await expect(
+      bob
+        .locator("section")
+        .getByText("Alice Chen dismissed Bob Rivera as admin", {
+          exact: true,
+        }),
+    ).toBeVisible();
+
+    await aliceInfo
+      .getByRole("button", { name: "Actions for Elena Brooks" })
+      .click();
+    await aliceInfo.getByRole("button", { name: "Remove from Group" }).click();
+    await aliceInfo
+      .getByRole("button", { name: "Remove", exact: true })
+      .click();
+    await expect(group(elena)).toHaveCount(0);
+    await expect(
+      elena.getByRole("heading", { name: "Select a conversation" }),
+    ).toBeVisible();
+    await expect(elena.getByRole("status")).toHaveText(
+      "You were removed from Engineering Team",
+    );
+  } finally {
+    await bob.close();
+    await elena.close();
+  }
+});

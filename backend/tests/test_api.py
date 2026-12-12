@@ -41,7 +41,7 @@ def test_contacts_and_direct_dedup(client):
     bob = client.get("/api/users/search?q=bob", headers=h).json()[0]
     assert (
         client.post("/api/contacts", headers=h, json={"user_id": bob["id"]}).status_code
-        == 400
+        == 409
     )
     new = client.post(
         "/api/auth/register",
@@ -57,7 +57,7 @@ def test_contacts_and_direct_dedup(client):
     )
     assert (
         client.post("/api/contacts", headers=h, json={"user_id": new["id"]}).status_code
-        == 400
+        == 409
     )
     first = client.post(
         "/api/conversations/direct", headers=h, json={"user_id": new["id"]}

@@ -1,13 +1,24 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user
-from app.models import Conversation, ConversationMember, Message, User, now
-from app.schemas import DirectCreate, GroupCreate, MemberCreate
-from app.services.chat import conversation_dict, member_or_403
+from app.models import (
+    Contact,
+    Conversation,
+    ConversationMember,
+    Message,
+    MessageReceipt,
+    User,
+    now,
+)
+from app.schemas import DirectCreate, GroupCreate, MemberCreate, MemberRoleUpdate
+from app.services.chat import conversation_dict, message_dict, user_dict
 from app.services.listing import list_for_user
+from app.services.user_lookup import USER_NOT_FOUND, find_user_by_identifier
 from app.services.ws_manager import manager
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
@@ -75,20 +86,88 @@ async def group(
     )
     db.commit()
     result = conversation_dict(db, chat, user.id)
-    await manager.broadcast(
-        list(ids), {"type": "group:updated", "conversation_id": chat.id}
-    )
+    await publish_group(result, added_ids=ids)
     return result
 
 
-def admin_chat(db: Session, chat_id: str, user_id: str) -> Conversation:
-    member = member_or_403(db, chat_id, user_id)
-    chat = db.get(Conversation, chat_id, with_for_update=True)
-    if not chat or chat.type != "group":
+def admin_chat(
+    db: Session, chat_id: str, user_id: str
+) -> tuple[Conversation, dict[str, ConversationMember]]:
+    # Acquire the write lock before reading privileges and counting admins.
+    # SQLite ignores SELECT FOR UPDATE, so take its write lock with a no-op update.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(
+            update(Conversation)
+            .where(Conversation.id == chat_id)
+            .values(id=Conversation.id)
+        )
+        chat = db.get(Conversation, chat_id)
+    else:
+        chat = db.get(Conversation, chat_id, with_for_update=True)
+    if chat is None:
         raise HTTPException(404, "Group not found")
-    if member.role != "admin":
+    members = {
+        member.user_id: member
+        for member in db.scalars(
+            select(ConversationMember).where(
+                ConversationMember.conversation_id == chat_id
+            )
+        )
+    }
+    if user_id not in members:
+        raise HTTPException(403, "Not a conversation member")
+    if chat.type != "group":
+        raise HTTPException(400, "This conversation is not a group.")
+    if members[user_id].role != "admin":
         raise HTTPException(403, "Admin required")
-    return chat
+    return chat, members
+
+
+def group_message(
+    db: Session, chat: Conversation, actor_id: str, content: str, member_ids
+) -> dict:
+    when = now()
+    message = Message(
+        conversation_id=chat.id,
+        sender_id=actor_id,
+        message_type="system",
+        content=content,
+        created_at=when,
+    )
+    db.add(message)
+    db.flush()
+    db.add_all(
+        MessageReceipt(
+            message_id=message.id,
+            user_id=member_id,
+            status="delivered" if manager.sockets(member_id) else "sent",
+        )
+        for member_id in member_ids
+        if member_id != actor_id
+    )
+    chat.updated_at = when
+    return message_dict(db, message)
+
+
+async def publish_group(
+    result: dict, *, added_ids=(), message: dict | None = None
+) -> None:
+    members = result["members"]
+    recipients = [member["id"] for member in members]
+    await manager.broadcast(
+        recipients,
+        {
+            "type": "group:updated",
+            "conversation_id": result["id"],
+            "conversation": {
+                key: value for key, value in result.items() if key != "unread_count"
+            },
+            "members": members,
+            "added_user_ids": sorted(added_ids),
+        },
+    )
+    if message:
+        await manager.broadcast(recipients, {"type": "message:new", "message": message})
 
 
 @router.post("/{chat_id}/members")
@@ -98,42 +177,111 @@ async def add_member(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    chat = admin_chat(db, chat_id, user.id)
-    other = db.get(User, body.user_id)
-    if not other:
-        raise HTTPException(404, "User not found")
-    if db.scalar(
-        select(ConversationMember).where(
-            ConversationMember.conversation_id == chat_id,
-            ConversationMember.user_id == other.id,
+    chat, members = admin_chat(db, chat_id, user.id)
+    ids = list(
+        dict.fromkeys([*([body.user_id] if body.user_id else []), *body.user_ids])
+    )
+    identifiers = list(
+        dict.fromkeys(
+            [*([body.identifier] if body.identifier else []), *body.identifiers]
         )
-    ):
-        raise HTTPException(400, "Already a member")
-    if (
-        db.scalar(
-            select(func.count())
-            .select_from(ConversationMember)
-            .where(ConversationMember.conversation_id == chat_id)
-        )
-        >= 51
-    ):
+    )
+    requested_count = len(ids) + len(identifiers)
+    if not 1 <= requested_count <= 50:
+        raise HTTPException(422, "Choose between 1 and 50 users.")
+    users = {
+        other.id: other for other in db.scalars(select(User).where(User.id.in_(ids)))
+    }
+    not_found = [user_id for user_id in ids if user_id not in users]
+    for identifier in identifiers:
+        other = find_user_by_identifier(db, identifier)
+        if other is None:
+            not_found.append(identifier)
+        else:
+            users[other.id] = other
+    if requested_count == 1 and not_found:
+        raise HTTPException(404, USER_NOT_FOUND)
+
+    added = [other for other in users.values() if other.id not in members]
+    skipped = [other for other in users.values() if other.id in members]
+    if len(members) + len(added) > 51:
         raise HTTPException(400, "Group is full")
-    db.add(ConversationMember(conversation_id=chat_id, user_id=other.id))
-    db.add(
-        Message(
-            conversation_id=chat_id,
-            sender_id=user.id,
-            message_type="system",
-            content=f"{user.display_name} added {other.display_name}",
+    for other in added:
+        db.add(
+            ConversationMember(conversation_id=chat_id, user_id=other.id, role="member")
         )
-    )
-    chat.updated_at = now()
-    db.commit()
+    if body.save_to_contacts:
+        rows = [
+            {"owner_id": user.id, "contact_user_id": other.id}
+            for other in users.values()
+            if other.id != user.id
+        ]
+        if rows:
+            insert = (
+                sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+            )
+            db.execute(
+                insert(Contact)
+                .values(rows)
+                .on_conflict_do_nothing(
+                    index_elements=[Contact.owner_id, Contact.contact_user_id]
+                )
+            )
+    added_ids = {other.id for other in added}
+    message = None
+    if added:
+        names = [other.display_name for other in added]
+        label = (
+            names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        )
+        message = group_message(
+            db,
+            chat,
+            user.id,
+            f"{user.display_name} added {label}",
+            set(members) | added_ids,
+        )
     result = conversation_dict(db, chat, user.id)
-    await manager.broadcast(
-        [m["id"] for m in result["members"]],
-        {"type": "group:updated", "conversation_id": chat_id},
+    db.commit()
+    if message:
+        await publish_group(result, added_ids=added_ids, message=message)
+    return {
+        **result,
+        "added_members": [{**user_dict(other), "role": "member"} for other in added],
+        "skipped_already_in_group": [user_dict(other) for other in skipped],
+        "not_found_identifiers": not_found,
+    }
+
+
+@router.patch("/{chat_id}/members/{member_id}/role")
+async def update_member_role(
+    chat_id: str,
+    member_id: str,
+    body: MemberRoleUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    chat, members = admin_chat(db, chat_id, user.id)
+    target = members.get(member_id)
+    if target is None:
+        raise HTTPException(404, "Member not found")
+    if target.role == body.role:
+        return conversation_dict(db, chat, user.id)
+    if target.role == "admin" and sum(m.role == "admin" for m in members.values()) == 1:
+        raise HTTPException(
+            400, "Cannot demote the last admin. Promote another member to admin first."
+        )
+    other = db.get(User, member_id)
+    target.role = body.role
+    action = (
+        f"made {other.display_name} an admin"
+        if body.role == "admin"
+        else f"dismissed {other.display_name} as admin"
     )
+    message = group_message(db, chat, user.id, f"{user.display_name} {action}", members)
+    result = conversation_dict(db, chat, user.id)
+    db.commit()
+    await publish_group(result, message=message)
     return result
 
 
@@ -144,43 +292,33 @@ async def remove_member(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    chat = admin_chat(db, chat_id, user.id)
-    target = db.scalar(
-        select(ConversationMember).where(
-            ConversationMember.conversation_id == chat_id,
-            ConversationMember.user_id == member_id,
-        )
-    )
+    chat, members = admin_chat(db, chat_id, user.id)
+    target = members.get(member_id)
     if not target:
         raise HTTPException(404, "Member not found")
-    if (
-        target.role == "admin"
-        and db.scalar(
-            select(func.count())
-            .select_from(ConversationMember)
-            .where(
-                ConversationMember.conversation_id == chat_id,
-                ConversationMember.role == "admin",
-            )
+    if target.role == "admin" and sum(m.role == "admin" for m in members.values()) == 1:
+        raise HTTPException(
+            400, "Promote another member to admin before removing the last admin."
         )
-        <= 1
-    ):
-        raise HTTPException(400, "Cannot remove last admin")
     other = db.get(User, member_id)
     db.delete(target)
-    db.add(
-        Message(
-            conversation_id=chat_id,
-            sender_id=user.id,
-            message_type="system",
-            content=f"{user.display_name} removed {other.display_name}",
-        )
+    message = group_message(
+        db,
+        chat,
+        user.id,
+        f"{user.display_name} removed {other.display_name}",
+        set(members) - {member_id},
     )
-    chat.updated_at = now()
-    db.commit()
     result = conversation_dict(db, chat, user.id)
-    await manager.broadcast(
-        [m["id"] for m in result["members"]] + [member_id],
-        {"type": "group:updated", "conversation_id": chat_id},
+    db.commit()
+    await manager.send(
+        member_id,
+        {
+            "type": "group:removed",
+            "conversation_id": chat_id,
+            "name": result["name"],
+            "updated_at": result["updated_at"],
+        },
     )
+    await publish_group(result, message=message)
     return result

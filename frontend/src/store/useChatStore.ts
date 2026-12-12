@@ -2,6 +2,15 @@ import { useAuthStore } from "./useAuthStore";
 import { create } from "zustand";
 import type { Conversation, Message } from "@/types";
 const rank = { sending: 0, unconfirmed: 0.5, sent: 1, delivered: 2, read: 3 };
+type GroupChange = { updatedAt: string; removed: boolean };
+type GroupSnapshot = Omit<Conversation, "unread_count"> & {
+  unread_count?: number;
+};
+const newestFirst = (a: Conversation, b: Conversation) =>
+  Date.parse(b.updated_at) - Date.parse(a.updated_at);
+const later = (a: string, b: string) =>
+  Date.parse(a) > Date.parse(b) || (Date.parse(a) === Date.parse(b) && a > b);
+
 type State = {
   conversations: Conversation[];
   activeId: string | null;
@@ -9,7 +18,13 @@ type State = {
   typing: Record<string, string[]>;
   connection: "connected" | "reconnecting";
   toast: string | null;
-  setConversations: (chats: Conversation[]) => void;
+  groupChanges: Record<string, GroupChange>;
+  setConversations: (
+    chats: Conversation[],
+    before?: Record<string, GroupChange>,
+  ) => void;
+  syncGroup: (chat: GroupSnapshot) => void;
+  removeGroup: (id: string, updatedAt: string) => void;
   setActive: (id: string | null) => void;
   setMessages: (id: string, messages: Message[]) => void;
   addMessage: (message: Message) => void;
@@ -27,20 +42,85 @@ export const useChatStore = create<State>((set) => ({
   typing: {},
   connection: "reconnecting",
   toast: null,
-  setConversations: (conversations) =>
+  groupChanges: {},
+  setConversations: (chats, before) =>
     set((s) => {
-      const ids = new Set(conversations.map((c) => c.id));
+      const next = new Map(
+        chats
+          .filter((chat) => {
+            const change = s.groupChanges[chat.id];
+            return !change?.removed || later(chat.updated_at, change.updatedAt);
+          })
+          .map((chat) => [chat.id, chat]),
+      );
+      for (const chat of s.conversations) {
+        const change = s.groupChanges[chat.id];
+        const incoming = next.get(chat.id);
+        if (
+          change &&
+          !change.removed &&
+          ((incoming && later(change.updatedAt, incoming.updated_at)) ||
+            (!incoming && before && before[chat.id] !== change))
+        )
+          next.set(chat.id, chat);
+      }
+      const groupChanges = { ...s.groupChanges };
+      for (const id of next.keys()) {
+        if (groupChanges[id]?.removed) delete groupChanges[id];
+      }
       return {
-        conversations,
-        activeId: s.activeId && ids.has(s.activeId) ? s.activeId : null,
+        groupChanges,
+        conversations: [...next.values()].sort(newestFirst),
+        activeId: s.activeId && next.has(s.activeId) ? s.activeId : null,
         messages: Object.fromEntries(
-          Object.entries(s.messages).filter(([id]) => ids.has(id)),
+          Object.entries(s.messages).filter(([id]) => next.has(id)),
         ),
+      };
+    }),
+  syncGroup: (chat) =>
+    set((s) => {
+      const change = s.groupChanges[chat.id];
+      if (change && !later(chat.updated_at, change.updatedAt)) return s;
+      const current = s.conversations.find((item) => item.id === chat.id);
+      const newerTimeline =
+        current && later(current.updated_at, chat.updated_at);
+      const updated = {
+        ...chat,
+        updated_at: newerTimeline ? current.updated_at : chat.updated_at,
+        last_message: newerTimeline ? current.last_message : chat.last_message,
+        unread_count: current?.unread_count ?? chat.unread_count ?? 0,
+      };
+      return {
+        groupChanges: {
+          ...s.groupChanges,
+          [chat.id]: { updatedAt: chat.updated_at, removed: false },
+        },
+        conversations: [
+          updated,
+          ...s.conversations.filter((item) => item.id !== chat.id),
+        ].sort(newestFirst),
+      };
+    }),
+  removeGroup: (id, updatedAt) =>
+    set((s) => {
+      const change = s.groupChanges[id];
+      if (change && !later(updatedAt, change.updatedAt)) return s;
+      const messages = { ...s.messages };
+      const typing = { ...s.typing };
+      delete messages[id];
+      delete typing[id];
+      return {
+        groupChanges: { ...s.groupChanges, [id]: { updatedAt, removed: true } },
+        conversations: s.conversations.filter((chat) => chat.id !== id),
+        activeId: s.activeId === id ? null : s.activeId,
+        messages,
+        typing,
       };
     }),
   setActive: (activeId) => set({ activeId }),
   setMessages: (id, messages) =>
     set((s) => {
+      if (s.groupChanges[id]?.removed) return s;
       const existing = s.messages[id] || [];
       const merged = [...messages];
       for (const item of existing) {
@@ -67,6 +147,7 @@ export const useChatStore = create<State>((set) => ({
   addMessage: (message) =>
     set((s) => {
       const id = message.conversation_id;
+      if (s.groupChanges[id]?.removed) return s;
       const list = s.messages[id] || [];
       const index = list.findIndex(
         (m) =>
@@ -84,14 +165,25 @@ export const useChatStore = create<State>((set) => ({
               ? list[index].status
               : message.status,
         };
-      else next.push(message);
+      else {
+        next.push(message);
+        next.sort(
+          (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+        );
+      }
       const chats = s.conversations
         .map((c) =>
           c.id === id
             ? {
                 ...c,
-                last_message: message,
-                updated_at: message.created_at,
+                last_message:
+                  c.last_message &&
+                  later(c.last_message.created_at, message.created_at)
+                    ? c.last_message
+                    : message,
+                updated_at: later(c.updated_at, message.created_at)
+                  ? c.updated_at
+                  : message.created_at,
                 unread_count:
                   c.unread_count +
                   (index < 0 &&
@@ -102,7 +194,7 @@ export const useChatStore = create<State>((set) => ({
               }
             : c,
         )
-        .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+        .sort(newestFirst);
       return { messages: { ...s.messages, [id]: next }, conversations: chats };
     }),
   removeMessage: (conversationId, messageId) =>
@@ -150,6 +242,6 @@ export const useChatStore = create<State>((set) => ({
       conversations: [
         chat,
         ...s.conversations.filter((c) => c.id !== chat.id),
-      ].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
+      ].sort(newestFirst),
     })),
 }));

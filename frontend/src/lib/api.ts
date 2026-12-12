@@ -1,5 +1,12 @@
 import type { CallHistoryItem } from "@/types/calls";
-import type { Conversation, Message, User } from "@/types";
+import type {
+  Conversation,
+  GroupMemberInput,
+  GroupMemberResult,
+  GroupRole,
+  Message,
+  User,
+} from "@/types";
 import { useAuthStore, savedSession, type Tokens } from "@/store/useAuthStore";
 export const API_URL = (
   process.env.NEXT_PUBLIC_API_URL ||
@@ -225,12 +232,17 @@ export const api = {
       method: "POST",
     }),
   contacts: () => request<User[]>("/api/contacts"),
-  searchUsers: (q: string) =>
-    request<User[]>(`/api/users/search?q=${encodeURIComponent(q)}`),
-  addContact: (user_id: string) =>
+  searchUsers: (q: string, signal?: AbortSignal) =>
+    request<User[]>(`/api/users/search?q=${encodeURIComponent(q)}`, { signal }),
+  addContact: (
+    contact:
+      string | { user_id?: string; identifier?: string; nickname?: string },
+  ) =>
     request<User>("/api/contacts", {
       method: "POST",
-      body: JSON.stringify({ user_id }),
+      body: JSON.stringify(
+        typeof contact === "string" ? { user_id: contact } : contact,
+      ),
     }),
   direct: (user_id: string) =>
     request<Conversation>("/api/conversations/direct", {
@@ -242,10 +254,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, member_ids }),
     }),
-  addMember: (id: string, user_id: string) =>
-    request<Conversation>(`/api/conversations/${id}/members`, {
+  addMember: (id: string, members: GroupMemberInput | string) =>
+    request<GroupMemberResult>(`/api/conversations/${id}/members`, {
       method: "POST",
-      body: JSON.stringify({ user_id }),
+      body: JSON.stringify(
+        typeof members === "string" ? { user_id: members } : members,
+      ),
+    }),
+  setMemberRole: (id: string, user_id: string, role: GroupRole) =>
+    request<Conversation>(`/api/conversations/${id}/members/${user_id}/role`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
     }),
   removeMember: (id: string, user_id: string) =>
     request<Conversation>(`/api/conversations/${id}/members/${user_id}`, {

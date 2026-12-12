@@ -4,7 +4,7 @@ import { API_URL, api } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
 import type { CallSignal } from "@/types/calls";
-import type { Message } from "@/types";
+import type { Conversation, Message } from "@/types";
 export function useWebSocket(
   onCall: (signal: CallSignal) => void,
   onDisconnect: () => void,
@@ -62,16 +62,52 @@ export function useWebSocket(
         }
         const state = useChatStore.getState();
         if (data.type === "error") state.setToast(data.message);
+        if (data.type === "group:updated" && data.conversation) {
+          const chat = data.conversation as Omit<Conversation, "unread_count">;
+          const isNew = !state.conversations.some(
+            (item) => item.id === chat.id,
+          );
+          state.syncGroup(chat);
+          const applied = useChatStore.getState().groupChanges[chat.id];
+          if (
+            isNew &&
+            applied?.updatedAt === chat.updated_at &&
+            !applied.removed &&
+            data.added_user_ids?.includes(user.id)
+          ) {
+            state.setToast(`You were added to ${chat.name}`);
+          }
+          return;
+        }
+        if (data.type === "group:removed") {
+          state.removeGroup(data.conversation_id, data.updated_at);
+          const applied =
+            useChatStore.getState().groupChanges[data.conversation_id];
+          if (applied?.removed && applied.updatedAt === data.updated_at) {
+            for (const [key, timer] of typingTimers) {
+              if (key.startsWith(data.conversation_id + ":")) {
+                clearTimeout(timer);
+                typingTimers.delete(key);
+              }
+            }
+            state.setToast(`You were removed from ${data.name}`);
+          }
+          return;
+        }
         if (data.type === "message:new") {
           const msg = data.message as Message;
+          if (state.groupChanges[msg.conversation_id]?.removed) return;
           state.addMessage(msg);
-          if (!state.conversations.some((c) => c.id === msg.conversation_id))
+          if (!state.conversations.some((c) => c.id === msg.conversation_id)) {
             api
               .conversations()
               .then((cs) => {
-                if (!disposed) state.setConversations(cs);
+                if (!disposed) state.setConversations(cs, state.groupChanges);
               })
-              .catch(() => state.setToast("Could not sync chats"));
+              .catch(() => {
+                if (!disposed) state.setToast("Could not sync chats");
+              });
+          }
           if (msg.sender_id !== user.id) {
             if (state.activeId === msg.conversation_id) {
               ws.send(
@@ -80,13 +116,17 @@ export function useWebSocket(
                   conversation_id: msg.conversation_id,
                 }),
               );
-            } else if (msg.message_type !== "call")
+            } else if (
+              msg.message_type !== "call" &&
+              msg.message_type !== "system"
+            )
               state.setToast("New message in another chat");
           }
         }
         if (data.type === "receipt:update")
           state.updateReceipt(data.message_id, data.status);
         if (data.type === "typing:start" || data.type === "typing:stop") {
+          if (state.groupChanges[data.conversation_id]?.removed) return;
           state.setTyping(
             data.conversation_id,
             data.user_id,
@@ -112,26 +152,9 @@ export function useWebSocket(
               m.id === data.user_id ? { ...m, is_online: data.is_online } : m,
             ),
           }));
-          state.setConversations(chats);
+          useChatStore.setState({ conversations: chats });
           if (!data.is_online)
             for (const c of chats) state.setTyping(c.id, data.user_id, false);
-        }
-        if (data.type === "group:updated") {
-          api
-            .conversations()
-            .then(async (cs) => {
-              if (disposed) return;
-              state.setConversations(cs);
-              if (
-                cs.some((c) => c.id === data.conversation_id) &&
-                state.activeId === data.conversation_id
-              ) {
-                const messages = await api.messages(data.conversation_id);
-                if (!disposed)
-                  state.setMessages(data.conversation_id, messages);
-              }
-            })
-            .catch(() => {});
         }
       };
       ws.onclose = (e) => {

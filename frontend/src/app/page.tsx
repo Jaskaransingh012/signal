@@ -88,9 +88,9 @@ export default function Home() {
       .conversations()
       .then((cs) => {
         if (disposed) return;
-        state.setConversations(cs);
+        state.setConversations(cs, state.groupChanges);
         if (!useChatStore.getState().activeId && cs[0])
-          state.setActive(cs[0].id);
+          state.setActive(useChatStore.getState().conversations[0]?.id ?? null);
       })
       .catch(() => state.setToast("Could not load conversations"));
     return () => {
@@ -395,16 +395,11 @@ export default function Home() {
       </section>
       {info && active && (
         <GroupInfoDrawer
+          key={active.id}
           chat={active}
           user={user}
           onClose={() => setInfo(false)}
-          onUpdate={(c) => {
-            state.updateConversation(c);
-            api
-              .messages(c.id)
-              .then((m) => state.setMessages(c.id, m))
-              .catch(() => {});
-          }}
+          onUpdate={state.syncGroup}
         />
       )}
       {modal === "add" && (

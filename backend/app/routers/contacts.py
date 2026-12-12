@@ -13,6 +13,7 @@ from app.services.chat import user_dict
 from app.services.user_lookup import (
     USER_NOT_FOUND,
     find_user_by_identifier,
+    matches_phone,
     normalize_username,
     search_users,
 )
@@ -28,10 +29,14 @@ def search(
     db: Session = Depends(get_db),
 ):
     users = search_users(db, q, {user.id})
-    saved = set(db.scalars(select(Contact.contact_user_id).where(
-        Contact.owner_id == user.id, Contact.contact_user_id.in_([other.id for other in users])
-    )))
-    exact_phone = find_user_by_identifier(db, q) if any(other.phone_number for other in users) else None
+    saved = set(
+        db.scalars(
+            select(Contact.contact_user_id).where(
+                Contact.owner_id == user.id,
+                Contact.contact_user_id.in_([other.id for other in users]),
+            )
+        )
+    )
     return [
         {
             **user_dict(other),
@@ -39,10 +44,9 @@ def search(
             "last_seen": None,
             "bio": "",
             "is_contact": other.id in saved,
-            "phone_number": other.phone_number if (
-                other.id in saved or (other is exact_phone and any(char.isdigit() for char in q)
-                and normalize_username(q) != other.username.lower())
-            ) else None,
+            "phone_number": other.phone_number
+            if (other.id in saved or matches_phone(other.phone_number, q))
+            else None,
         }
         for other in users
     ]
@@ -57,7 +61,11 @@ def contacts(user: User = Depends(get_current_user), db: Session = Depends(get_d
         .order_by(User.display_name, User.id)
     ).all()
     return [
-        {**user_dict(other), "phone_number": other.phone_number, "nickname": contact.nickname}
+        {
+            **user_dict(other),
+            "phone_number": other.phone_number,
+            "nickname": contact.nickname,
+        }
         for contact, other in rows
     ]
 
@@ -73,12 +81,18 @@ def add_contact(
         identifier = "@" + normalize_username(body.username)
     if not body.user_id and not identifier:
         raise HTTPException(422, "Enter a phone number or username.")
-    other = db.get(User, body.user_id) if body.user_id else find_user_by_identifier(db, identifier)
+    other = (
+        db.get(User, body.user_id)
+        if body.user_id
+        else find_user_by_identifier(db, identifier)
+    )
     if not other:
         raise HTTPException(404, USER_NOT_FOUND)
     if other.id == user.id:
         raise HTTPException(400, "You cannot add yourself as a contact.")
-    existing = select(Contact.id).where(Contact.owner_id == user.id, Contact.contact_user_id == other.id)
+    existing = select(Contact.id).where(
+        Contact.owner_id == user.id, Contact.contact_user_id == other.id
+    )
     if db.scalar(existing):
         raise HTTPException(409, DUPLICATE)
     nickname = (body.nickname or "").strip() or None
@@ -90,4 +104,8 @@ def add_contact(
         if db.scalar(existing):
             raise HTTPException(409, DUPLICATE) from None
         raise
-    return {**user_dict(other), "phone_number": other.phone_number, "nickname": nickname}
+    return {
+        **user_dict(other),
+        "phone_number": other.phone_number,
+        "nickname": nickname,
+    }
