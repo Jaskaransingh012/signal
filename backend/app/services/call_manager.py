@@ -12,6 +12,7 @@ from app.core.database import SessionLocal
 from app.core.rate_limit import allowed
 from app.models import (
     CallLog,
+    CallParticipant,
     Conversation,
     ConversationMember,
     Message,
@@ -27,29 +28,50 @@ logger = logging.getLogger(__name__)
 
 
 def timeline_message(db: Session, log: CallLog, *, receipt_status: str) -> Message:
+    content = {
+        "call_id": log.id,
+        "status": log.status,
+        "duration_seconds": log.duration_seconds,
+        "caller_id": log.caller_id,
+    }
+    if log.is_group:
+        content["is_group"] = True
+        content["participant_count"] = len(
+            set(
+                db.scalars(
+                    select(CallParticipant.user_id).where(
+                        CallParticipant.call_id == log.id,
+                        CallParticipant.status != "declined",
+                    )
+                )
+            )
+        )
+        recipients = db.scalars(
+            select(ConversationMember.user_id).where(
+                ConversationMember.conversation_id == log.conversation_id,
+                ConversationMember.user_id != log.caller_id,
+            )
+        ).all()
+    else:
+        recipients = [log.callee_id]
     message = Message(
         id=log.id,
         conversation_id=log.conversation_id,
         sender_id=log.caller_id,
         message_type="call",
-        content=json.dumps(
-            {
-                "call_id": log.id,
-                "status": log.status,
-                "duration_seconds": log.duration_seconds,
-                "caller_id": log.caller_id,
-            },
-            separators=(",", ":"),
-        ),
+        content=json.dumps(content, separators=(",", ":")),
         created_at=log.ended_at,
     )
     db.add(message)
-    db.add(
+    db.add_all(
         MessageReceipt(
             message_id=log.id,
-            user_id=log.callee_id,
-            status=receipt_status,
+            user_id=user_id,
+            status=("delivered" if manager.sockets(user_id) else "sent")
+            if log.is_group
+            else receipt_status,
         )
+        for user_id in recipients
     )
     chat = db.get(Conversation, log.conversation_id)
     chat.updated_at = max(chat.updated_at, log.ended_at)
@@ -69,7 +91,9 @@ def finish_log(db: Session, log: CallLog, status: str) -> dict | None:
     message = timeline_message(
         db,
         log,
-        receipt_status="delivered" if manager.sockets(log.callee_id) else "sent",
+        receipt_status="delivered"
+        if log.callee_id and manager.sockets(log.callee_id)
+        else "sent",
     )
     return message_dict(db, message)
 
@@ -77,6 +101,15 @@ def finish_log(db: Session, log: CallLog, status: str) -> dict | None:
 def recover_calls(db: Session) -> None:
     for log in db.scalars(select(CallLog).where(CallLog.ended_at.is_(None))):
         finish_log(db, log, "completed" if log.answered_at else "missed")
+        if log.is_group:
+            for participant in db.scalars(
+                select(CallParticipant).where(
+                    CallParticipant.call_id == log.id,
+                    CallParticipant.status == "joined",
+                )
+            ):
+                participant.status = "left"
+                participant.left_at = log.ended_at
     db.commit()
 
 
@@ -252,13 +285,7 @@ class CallManager:
             raise HTTPException(400, "Call has not been accepted")
         destination = call.callee_socket if caller else call.caller_socket
         if kind in ("call:offer", "call:answer"):
-            sdp = event.get("sdp")
-            if (
-                not isinstance(sdp, str)
-                or not sdp.startswith(("v=0\r\n", "v=0\n"))
-                or len(sdp.encode()) > 32768
-            ):
-                raise ValueError("Invalid SDP")
+            sdp = signaling_sdp(event.get("sdp"))
             if kind == "call:offer" and caller and not call.offered:
                 call.offered = True
             elif (
@@ -309,6 +336,16 @@ def identifier(event: dict, key: str) -> str:
     if not isinstance(value, str) or len(value) != 36:
         raise ValueError("Invalid call identifier")
     return value
+
+
+def signaling_sdp(sdp) -> str:
+    if (
+        not isinstance(sdp, str)
+        or not sdp.startswith(("v=0\r\n", "v=0\n"))
+        or len(sdp.encode()) > 32768
+    ):
+        raise ValueError("Invalid SDP")
+    return sdp
 
 
 def ice_candidate(candidate) -> dict:

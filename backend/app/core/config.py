@@ -49,3 +49,8 @@ OTP_DELIVERY_TOKEN = os.getenv("OTP_DELIVERY_TOKEN", "")
 UPLOAD_DIR = Path(
     os.getenv("UPLOAD_DIR", str(Path(__file__).resolve().parents[2] / "uploads"))
 ).resolve()
+
+
+MAX_GROUP_CALL_PARTICIPANTS = int(os.getenv("MAX_GROUP_CALL_PARTICIPANTS", "6"))
+if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 51:
+    raise RuntimeError("MAX_GROUP_CALL_PARTICIPANTS must be between 1 and 51")

@@ -258,3 +258,15 @@ The browser uses `stun:stun.l.google.com:19302` and `stun:stun1.l.google.com:193
 | `NEXT_PUBLIC_TURN_CREDENTIAL` | Browser-facing relay credential |
 
 These variables are bundled into the browser client. Use relay credentials intended for client distribution and apply relay quotas. A production TURN setup can issue short-lived credentials through an authenticated endpoint.
+
+### Group voice calls
+
+Any member can start a group call from the chat header. The same button joins the existing room when one is active. Other members can join from the prompt or banner, dismiss the prompt, and leave or rejoin while the room remains open. The last departure closes the room. A starter who has never had anyone join times out after 45 seconds. Chat cards and the Calls tab show completed or missed group calls with the number of distinct people who joined.
+
+Group audio uses a WebRTC mesh. Each new joiner creates one connection to every participant already in the room. Offers, answers, and per-peer ICE candidates travel as authenticated `group_call:*` WebSocket events between the two participating tabs. The server checks group membership and shares the one-call reservation with direct calls. Removing a group member or closing their participating socket evicts them from the room. The existing STUN and optional TURN configuration applies to both call modes. [WebRTC transport overview](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Protocols)
+
+Set `MAX_GROUP_CALL_PARTICIPANTS` on the backend to change the room size. It defaults to **6**. The room registry is held by the single API worker and instance used for direct calls. Group summaries ship with `GET /api/conversations`, and `GET /api/conversations/{id}/active-call` provides the current roster to authenticated members.
+
+Alembic revision `e4c2b5a18d32` makes `call_logs.callee_id` nullable for group calls, adds `call_logs.is_group`, and creates `call_participants` with a row per join or declined invitation. Run `alembic upgrade head` before starting a deployed backend. Local SQLite startup can initialize an empty file or upgrade the group-call tables in an older database while preserving direct-call records.
+
+To try a three-person call locally, sign in as Alice, Bob, and Maya in separate browser profiles and open **Engineering Team**. Start from Alice's phone button, join from Bob's invitation, and dismiss Maya's invitation before joining from the chat banner. Speak and mute from each profile, minimize one view while continuing to talk, then leave and rejoin from that profile. After the last person leaves, open **Calls** and check the group timeline entry for three participants.

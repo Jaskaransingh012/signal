@@ -6,9 +6,14 @@ import { useAuthStore, storageKey, savedSession } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
 import { useVoiceCall } from "@/hooks/useVoiceCall";
 import { useCallStore } from "@/store/useCallStore";
-import { callLabel, callMetadata } from "@/lib/calls";
+import { callLabel, callMetadata, groupCallLabel } from "@/lib/calls";
 import { ActiveCallOverlay } from "@/components/calls/ActiveCallOverlay";
 import { IncomingCallModal } from "@/components/calls/IncomingCallModal";
+import {
+  GroupCallOverlay,
+  IncomingGroupCallPrompt,
+} from "@/components/calls/GroupCallOverlay";
+import { GroupRemoteAudio } from "@/components/calls/GroupRemoteAudio";
 import { CallsHistoryPanel } from "@/components/calls/CallsHistoryPanel";
 import { ComingSoonModal } from "@/components/ComingSoonModal";
 import type { Conversation, Message } from "@/types";
@@ -45,6 +50,11 @@ export default function Home() {
   const phase = useCallStore((s) => s.phase);
   const caller = useCallStore((s) => s.peer);
   const joining = useCallStore((s) => s.joining);
+  const groupPrompt = useCallStore((s) => s.groupPrompt);
+  const groupSession = useCallStore((s) => s.groupSession);
+  const activeGroupCall = useCallStore((s) =>
+    activeId ? s.activeGroupCalls[activeId] : undefined,
+  );
   const sendEvent = voice.sendEvent,
     state = useChatStore.getState(),
     active = chats.find((c) => c.id === activeId);
@@ -84,11 +94,21 @@ export default function Home() {
   useEffect(() => {
     if (!user || connection !== "connected") return;
     let disposed = false;
+    const groupsBeforeRequest = useCallStore.getState().activeGroupCalls;
     api
       .conversations()
       .then((cs) => {
         if (disposed) return;
         state.setConversations(cs, state.groupChanges);
+        const callState = useCallStore.getState();
+        for (const chat of cs) {
+          if (chat.active_call) callState.syncGroupCall(chat.active_call);
+          else if (
+            chat.active_call === null &&
+            callState.activeGroupCalls[chat.id] === groupsBeforeRequest[chat.id]
+          )
+            callState.forgetGroup(chat.id);
+        }
         if (!useChatStore.getState().activeId && cs[0])
           state.setActive(useChatStore.getState().conversations[0]?.id ?? null);
       })
@@ -120,6 +140,23 @@ export default function Home() {
       disposed = true;
     };
   }, [activeId, user?.id, connection]);
+  const activeGroupId = active?.type === "group" ? active.id : undefined;
+  useEffect(() => {
+    if (!activeGroupId || !user || connection !== "connected") return;
+    const controller = new AbortController();
+    const before = useCallStore.getState().activeGroupCalls[activeGroupId];
+    api
+      .activeCall(activeGroupId, controller.signal)
+      .then(({ active_call }) => {
+        if (controller.signal.aborted) return;
+        const store = useCallStore.getState();
+        if (active_call) store.syncGroupCall(active_call);
+        else if (store.activeGroupCalls[activeGroupId] === before)
+          store.forgetGroup(activeGroupId);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [activeGroupId, user?.id, connection]);
   const logout = async (all = false) => {
     const session = useAuthStore.getState().session;
     useAuthStore.setState({ signingOut: true });
@@ -146,7 +183,11 @@ export default function Home() {
   const startActiveCall = () => {
     if (!active || !user) return;
     if (active.type === "group") {
-      state.setToast("Group voice calls coming soon");
+      void voice.group.start(
+        active.id,
+        active.name,
+        useCallStore.getState().activeGroupCalls[active.id],
+      );
       return;
     }
     const peer = active.members.find((member) => member.id !== user.id);
@@ -253,6 +294,15 @@ export default function Home() {
   return (
     <main className="flex h-screen min-w-[720px] overflow-hidden text-[#1b1b1b]">
       <audio ref={voice.remoteAudioRef} autoPlay playsInline />
+      {Array.from(voice.group.remoteStreams, ([id, stream]) => (
+        <GroupRemoteAudio
+          key={id}
+          userId={id}
+          stream={stream}
+          players={voice.group.players}
+          onBlocked={voice.group.audioBlocked}
+        />
+      ))}
       <NavRail
         user={user}
         onSettings={() => setModal("settings")}
@@ -261,10 +311,29 @@ export default function Home() {
       />
       {tab === "calls" ? (
         <CallsHistoryPanel
-          onSelect={select}
+          onSelect={(id) => {
+            if (chats.some((chat) => chat.id === id)) select(id);
+            else state.setToast("This conversation is no longer available.");
+          }}
           onCall={(item) => {
-            select(item.conversation_id);
-            voice.startVoiceCall(item.conversation_id, item.peer);
+            if (item.is_group) {
+              const chat = chats.find(
+                (itemChat) => itemChat.id === item.conversation_id,
+              );
+              if (!chat) {
+                state.setToast("You are no longer in this group.");
+                return;
+              }
+              select(chat.id);
+              void voice.group.start(
+                chat.id,
+                chat.name,
+                useCallStore.getState().activeGroupCalls[chat.id],
+              );
+            } else {
+              select(item.conversation_id);
+              voice.startVoiceCall(item.conversation_id, item.peer);
+            }
           }}
         />
       ) : (
@@ -323,6 +392,8 @@ export default function Home() {
               typing={(typing[active.id] || []).some((id) => id !== user.id)}
               onInfo={() => setInfo(!info)}
               onVoiceCall={startActiveCall}
+              activeGroupCall={activeGroupCall}
+              joinedGroupCall={groupSession?.conversationId === active.id}
               onVideoCall={() => setModal("video")}
               onSearch={() => {
                 setSearch(!search);
@@ -346,14 +417,17 @@ export default function Home() {
               messages={(messages[active.id] || []).filter((message) => {
                 if (!searchText) return true;
                 const call =
-                  message.message_type === "call" &&
-                  callMetadata(message.content);
-                const text = call
-                  ? callLabel(
-                      call.status,
-                      message.sender_id === user.id ? "outgoing" : "incoming",
-                    )
-                  : message.content;
+                  message.message_type === "call"
+                    ? callMetadata(message.content)
+                    : null;
+                const text = call?.is_group
+                  ? groupCallLabel(call.status)
+                  : call
+                    ? callLabel(
+                        call.status,
+                        message.sender_id === user.id ? "outgoing" : "incoming",
+                      )
+                    : message.content;
                 const query = searchText.toLowerCase();
                 return (
                   text.toLowerCase().includes(query) ||
@@ -433,6 +507,32 @@ export default function Home() {
           onMute={voice.toggleMute}
           onHangup={() => voice.hangup()}
           onPlayAudio={() => void voice.playRemote()}
+        />
+      )}
+      {groupPrompt &&
+        !groupSession &&
+        phase !== "incoming_ringing" &&
+        phase !== "outgoing_ringing" &&
+        phase !== "connecting" &&
+        phase !== "connected" && (
+          <IncomingGroupCallPrompt
+            room={groupPrompt}
+            onJoin={() =>
+              void voice.group.start(
+                groupPrompt.conversation_id,
+                groupPrompt.conversation_name,
+                groupPrompt,
+              )
+            }
+            onDismiss={() => voice.group.dismiss(groupPrompt)}
+          />
+        )}
+      {groupSession && (
+        <GroupCallOverlay
+          self={user}
+          onMute={voice.group.toggleMute}
+          onLeave={() => voice.group.leave()}
+          onEnableAudio={() => void voice.group.enableAudio()}
         />
       )}
       <ToastContainer />

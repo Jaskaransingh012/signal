@@ -1,4 +1,4 @@
-import type { CallHistoryItem } from "@/types/calls";
+import type { ActiveGroupCall, CallHistoryItem } from "@/types/calls";
 import type {
   Conversation,
   GroupMemberInput,
@@ -150,6 +150,11 @@ export async function mediaBlob(path: string): Promise<Blob> {
 }
 export const api = {
   calls: () => request<CallHistoryItem[]>("/api/calls"),
+  activeCall: (conversationId: string, signal?: AbortSignal) =>
+    request<{ active_call: ActiveGroupCall | null }>(
+      `/api/conversations/${conversationId}/active-call`,
+      { signal },
+    ),
   upload: (
     id: string,
     file: File,

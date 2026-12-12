@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { callIceServers } from "@/lib/calls";
 import { createCallAudio } from "@/lib/callAudio";
 import { useAuthStore } from "@/store/useAuthStore";
 import { initialCallView, useCallStore } from "@/store/useCallStore";
 import { useChatStore } from "@/store/useChatStore";
 import type { User } from "@/types";
 import type { CallDirection, CallSignal } from "@/types/calls";
+import { useGroupVoiceCall } from "./useGroupVoiceCall";
 import { useWebSocket } from "./useWebSocket";
 
 type Session = {
@@ -22,20 +24,6 @@ type Session = {
   remoteReady: boolean;
   timeout?: ReturnType<typeof setTimeout>;
 };
-
-function iceServers(): RTCIceServer[] {
-  const servers: RTCIceServer[] = [
-    {
-      urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"],
-    },
-  ];
-  const urls = process.env.NEXT_PUBLIC_TURN_URL;
-  const username = process.env.NEXT_PUBLIC_TURN_USERNAME;
-  const credential = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
-  if (urls && username && credential)
-    servers.push({ urls, username, credential });
-  return servers;
-}
 
 const patch = useCallStore.setState;
 const view = useCallStore.getState;
@@ -180,7 +168,7 @@ export function useVoiceCall() {
   }
 
   function startVoiceCall(conversationId: string, peer: User) {
-    if (session.current) {
+    if (session.current || group.isBusy()) {
       toast("There is already a call in progress.");
       return;
     }
@@ -195,6 +183,7 @@ export function useVoiceCall() {
       toast("Voice calls require a browser with microphone access.");
       return;
     }
+    group.hidePrompt();
     const call = begin("outgoing", conversationId, peer);
     call.requestId = crypto.randomUUID();
     if (
@@ -268,7 +257,7 @@ export function useVoiceCall() {
   }
 
   function peerConnection(call: Session) {
-    const pc = new RTCPeerConnection({ iceServers: iceServers() });
+    const pc = new RTCPeerConnection({ iceServers: callIceServers() });
     call.pc = pc;
     pc.onicecandidate = ({ candidate }) => {
       if (candidate?.candidate && session.current === call)
@@ -351,7 +340,12 @@ export function useVoiceCall() {
 
   async function handleSignal(event: CallSignal) {
     if (event.type === "call:incoming") {
+      if (group.isBusy()) {
+        sendEvent({ type: "call:reject", call_id: event.call_id });
+        return;
+      }
       if (!session.current) {
+        group.hidePrompt();
         const call = begin("incoming", event.conversation_id, event.caller);
         call.id = event.call_id;
         call.audio?.ring("incoming");
@@ -453,15 +447,22 @@ export function useVoiceCall() {
     }
   }
 
-  const sendEvent = useWebSocket(
+  const group = useGroupVoiceCall(
+    (event) => sendEvent(event),
+    () => session.current !== null,
+  );
+  const sendEvent: (event: Record<string, unknown>) => boolean = useWebSocket(
     (event) => {
       void handleSignal(event);
     },
     () => {
       if (session.current) finish("Call disconnected.");
+      group.disconnected();
     },
+    group.onSignal,
   );
   return {
+    group,
     sendEvent,
     remoteAudioRef,
     startVoiceCall,

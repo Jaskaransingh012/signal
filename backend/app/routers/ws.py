@@ -23,6 +23,7 @@ from app.models import (
 from app.schemas import MessageSend
 from app.services.call_manager import calls
 from app.services.chat import member_or_403, message_dict
+from app.services.group_call_manager import GroupCallError, group_calls
 from app.services.presence import presence
 from app.services.receipts import advance, notify
 from app.services.sessions import consume_ticket
@@ -98,6 +99,45 @@ async def websocket_endpoint(socket: WebSocket):
                 if not isinstance(event, dict):
                     raise TypeError("Object expected")
                 kind = event.get("type")
+                if isinstance(kind, str) and kind.startswith("group_call:"):
+                    try:
+                        await group_calls.handle(user_id, socket, kind, event)
+                    except (
+                        GroupCallError,
+                        ValueError,
+                        TypeError,
+                        SQLAlchemyError,
+                    ) as exc:
+                        fields = {
+                            key: event[key]
+                            for key in ("call_id", "conversation_id", "request_id")
+                            if isinstance(event.get(key), str) and len(event[key]) == 36
+                        }
+                        if isinstance(exc, GroupCallError):
+                            code, message = exc.code, str(exc)
+                        elif isinstance(exc, SQLAlchemyError):
+                            code, message = (
+                                "UNAVAILABLE",
+                                "Unable to process this call.",
+                            )
+                            logging.getLogger(__name__).error(
+                                "Group call persistence failed"
+                            )
+                        else:
+                            code, message = (
+                                "INVALID_SIGNAL",
+                                "Invalid group call event.",
+                            )
+                        await manager.send_socket(
+                            socket,
+                            {
+                                "type": "group_call:error",
+                                "code": code,
+                                "message": message,
+                                **fields,
+                            },
+                        )
+                    continue
                 if isinstance(kind, str) and kind.startswith("call:"):
                     try:
                         await calls.handle(user_id, socket, kind, event)
@@ -224,6 +264,7 @@ async def websocket_endpoint(socket: WebSocket):
         offline = manager.disconnect(user_id, socket)
         # ASGI can cancel a socket handler while its disconnect is being processed.
         with CancelScope(shield=True):
+            await group_calls.disconnected(user_id, socket)
             await calls.disconnected(user_id, socket)
             if offline and not manager.sockets(user_id):
                 await presence(user_id, False)

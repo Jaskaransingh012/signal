@@ -1,6 +1,4 @@
-type Speaker = "local" | "peer";
-
-export function createCallAudio(
+export function createCallAudio<Speaker extends string = "local" | "peer">(
   onSpeaking: (speaker: Speaker, speaking: boolean) => void,
 ) {
   const context = new AudioContext();
@@ -70,16 +68,22 @@ export function createCallAudio(
     frame = requestAnimationFrame(sample);
   }
 
+  function unmonitor(speaker: Speaker) {
+    const input = inputs.get(speaker);
+    input?.source.disconnect();
+    input?.analyser.disconnect();
+    inputs.delete(speaker);
+  }
+
   return {
+    unmonitor,
     resume: () => {
       void context.resume().catch(() => {});
     },
     ring,
     stopRingtone,
     monitor(speaker: Speaker, stream: MediaStream) {
-      const previous = inputs.get(speaker);
-      previous?.source.disconnect();
-      previous?.analyser.disconnect();
+      unmonitor(speaker);
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
       analyser.fftSize = samples.length;

@@ -1,5 +1,9 @@
 import { create } from "zustand";
 import type { User } from "@/types";
+import type {
+  ActiveGroupCallSummary,
+  GroupParticipantView,
+} from "@/types/calls";
 
 export type CallPhase =
   | "idle"
@@ -35,9 +39,79 @@ export const initialCallView: CallView = {
   connectedAt: null,
 };
 
-export const useCallStore = create<CallView & { historyRevision: number }>(
-  () => ({
-    ...initialCallView,
-    historyRevision: 0,
-  }),
-);
+type GroupView = {
+  conversationId: string;
+  name: string;
+  startedAt: string | null;
+  minimized: boolean;
+  muted: boolean;
+  audioBlocked: boolean;
+};
+
+type CallStore = CallView & {
+  historyRevision: number;
+  groupSession: GroupView | null;
+  groupParticipants: Record<string, GroupParticipantView>;
+  groupPrompt: ActiveGroupCallSummary | null;
+  activeGroupCalls: Record<string, ActiveGroupCallSummary>;
+  endedGroupCalls: Record<string, ActiveGroupCallSummary>;
+  syncGroupCall: (room: ActiveGroupCallSummary) => boolean;
+  endGroupCall: (room: ActiveGroupCallSummary) => void;
+  forgetGroup: (id: string) => void;
+};
+
+const isOlder = (a: ActiveGroupCallSummary, b: ActiveGroupCallSummary) =>
+  a.call_id === b.call_id
+    ? a.revision < b.revision
+    : a.started_at < b.started_at;
+
+export const useCallStore = create<CallStore>((set, get) => ({
+  ...initialCallView,
+  historyRevision: 0,
+  groupSession: null,
+  groupParticipants: {},
+  groupPrompt: null,
+  activeGroupCalls: {},
+  endedGroupCalls: {},
+  syncGroupCall: (room) => {
+    const { activeGroupCalls, endedGroupCalls } = get();
+    const previous = activeGroupCalls[room.conversation_id];
+    const ended = endedGroupCalls[room.conversation_id];
+    if (
+      (previous && isOlder(room, previous)) ||
+      (ended && (room.call_id === ended.call_id || isOlder(room, ended)))
+    )
+      return false;
+    set({
+      activeGroupCalls: { ...activeGroupCalls, [room.conversation_id]: room },
+    });
+    return true;
+  },
+  endGroupCall: (room) =>
+    set((s) => {
+      const id = room.conversation_id;
+      const previous = s.activeGroupCalls[id];
+      const ended = s.endedGroupCalls[id];
+      if (ended && isOlder(room, ended)) return s;
+      const activeGroupCalls = { ...s.activeGroupCalls };
+      if (previous?.call_id === room.call_id) delete activeGroupCalls[id];
+      return {
+        activeGroupCalls,
+        endedGroupCalls: { ...s.endedGroupCalls, [id]: room },
+        groupPrompt:
+          s.groupPrompt?.call_id === room.call_id ? null : s.groupPrompt,
+      };
+    }),
+  forgetGroup: (id) =>
+    set((s) => {
+      if (!s.activeGroupCalls[id] && s.groupPrompt?.conversation_id !== id)
+        return s;
+      const activeGroupCalls = { ...s.activeGroupCalls };
+      delete activeGroupCalls[id];
+      return {
+        activeGroupCalls,
+        groupPrompt:
+          s.groupPrompt?.conversation_id === id ? null : s.groupPrompt,
+      };
+    }),
+}));

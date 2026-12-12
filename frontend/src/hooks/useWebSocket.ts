@@ -3,12 +3,15 @@ import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { API_URL, api } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
-import type { CallSignal } from "@/types/calls";
+import { useCallStore } from "@/store/useCallStore";
+import type { CallSignal, GroupCallSignal } from "@/types/calls";
 import type { Conversation, Message } from "@/types";
 export function useWebSocket(
   onCall: (signal: CallSignal) => void,
   onDisconnect: () => void,
+  onGroupCall: (signal: GroupCallSignal) => void,
 ) {
+  const dispatchGroupCall = useEffectEvent(onGroupCall);
   const dispatchCall = useEffectEvent(onCall);
   const disconnectCall = useEffectEvent(onDisconnect);
   const user = useAuthStore((s) => s.user);
@@ -56,6 +59,10 @@ export function useWebSocket(
           return;
         }
         if (!data || typeof data.type !== "string") return;
+        if (data.type.startsWith("group_call:")) {
+          dispatchGroupCall(data as GroupCallSignal);
+          return;
+        }
         if (data.type.startsWith("call:")) {
           dispatchCall(data as CallSignal);
           return;
@@ -68,6 +75,11 @@ export function useWebSocket(
             (item) => item.id === chat.id,
           );
           state.syncGroup(chat);
+          if (
+            chat.active_call &&
+            !useChatStore.getState().groupChanges[chat.id]?.removed
+          )
+            useCallStore.getState().syncGroupCall(chat.active_call);
           const applied = useChatStore.getState().groupChanges[chat.id];
           if (
             isNew &&
@@ -90,6 +102,7 @@ export function useWebSocket(
                 typingTimers.delete(key);
               }
             }
+            useCallStore.getState().forgetGroup(data.conversation_id);
             state.setToast(`You were removed from ${data.name}`);
           }
           return;

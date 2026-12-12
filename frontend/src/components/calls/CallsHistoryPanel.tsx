@@ -1,9 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing } from "lucide-react";
+import {
+  Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
+  UsersRound,
+} from "lucide-react";
 import { api } from "@/lib/api";
-import { callDuration, callLabel } from "@/lib/calls";
+import { callDuration, callLabel, groupCallLabel } from "@/lib/calls";
 import { useCallStore } from "@/store/useCallStore";
 import { useChatStore } from "@/store/useChatStore";
 import { Avatar } from "@/components/Avatar";
@@ -89,6 +95,9 @@ export function CallsHistoryPanel({
       <ul className="flex-1 overflow-y-auto">
         {visible?.map((item) => {
           const completed = item.status === "completed";
+          const name = item.is_group
+            ? item.conversation_name
+            : item.peer.display_name;
           const Icon = completed
             ? item.direction === "outgoing"
               ? PhoneOutgoing
@@ -104,17 +113,23 @@ export function CallsHistoryPanel({
                 onClick={() => onSelect(item.conversation_id)}
                 className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-1 text-left"
               >
-                <Avatar user={item.peer} size={42} />
+                {item.is_group ? (
+                  <span className="grid h-[42px] w-[42px] shrink-0 place-items-center rounded-full bg-[#dfe8ff] text-[#2C6BED]">
+                    <UsersRound size={20} />
+                  </span>
+                ) : (
+                  <Avatar user={item.peer} size={42} />
+                )}
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold">
-                    {item.peer.display_name}
-                  </p>
+                  <p className="truncate text-sm font-semibold">{name}</p>
                   <p className="mt-0.5 flex items-center gap-1 text-xs text-[#555]">
                     <Icon
                       size={13}
                       className={completed ? "text-[#2C6BED]" : "text-red-700"}
                     />
-                    {callLabel(item.status, item.direction)}
+                    {item.is_group
+                      ? `${groupCallLabel(item.status)} · ${item.participant_count} ${item.participant_count === 1 ? "participant" : "participants"}`
+                      : callLabel(item.status, item.direction)}
                     {completed && ` · ${callDuration(item.duration_seconds)}`}
                   </p>
                   <time
@@ -132,7 +147,7 @@ export function CallsHistoryPanel({
               </button>
               <button
                 type="button"
-                title={`Call ${item.peer.display_name}`}
+                title={`Call ${name}`}
                 onClick={() => onCall(item)}
                 className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#2C6BED] hover:bg-[#dfe8ff]"
               >

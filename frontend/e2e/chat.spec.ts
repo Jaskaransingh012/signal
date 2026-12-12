@@ -1,9 +1,16 @@
 import { test, expect, type Page } from "@playwright/test";
 
-async function demoLogin(page: Page, name: string) {
+async function demoLogin(page: Page, identifier: string) {
   await page.goto("/");
-  await page.getByText("Quick Demo Accounts").click();
-  await page.getByRole("button", { name: new RegExp("@" + name) }).click();
+  if (identifier.startsWith("+")) {
+    await page.getByPlaceholder("+14155550123 or alice").fill(identifier);
+    await page.getByText("Send code").click();
+  } else {
+    await page.getByText("Quick Demo Accounts").click();
+    await page
+      .getByRole("button", { name: new RegExp("@" + identifier) })
+      .click();
+  }
   await expect(page.getByText("Demo OTP: 123456")).toBeVisible();
   await page.getByLabel("Verification code").fill("123456");
   await page.getByRole("button", { name: "Verify code" }).click();
@@ -558,3 +565,142 @@ test("group membership and admin controls update live across sessions", async ({
     await elena.close();
   }
 });
+
+voiceTest(
+  "three-way group call carries audio on every mesh link and survives leave and rejoin",
+  async ({ page, browser }) => {
+    voiceTest.setTimeout(90_000);
+    const bob = await browser.newPage();
+    const maya = await browser.newPage();
+    const panel = (tab: Page) =>
+      tab.getByRole("dialog", { name: "Group voice call", exact: true });
+    const streams = (tab: Page) => tab.locator("main > audio[data-group-peer]");
+    const readyStreams = (tab: Page) =>
+      streams(tab).evaluateAll(
+        (elements) =>
+          elements.filter(
+            (element) => (element as HTMLAudioElement).currentTime > 0.1,
+          ).length,
+      );
+    let iceBeforeOffer = false;
+    try {
+      await page.routeWebSocket(/\/ws\?/, (route) => {
+        const server = route.connectToServer();
+        let firstOffer: string | Buffer | undefined;
+        let delivered = false;
+        let fallback: ReturnType<typeof setTimeout> | undefined;
+        server.onMessage((message) => {
+          const frame = JSON.parse(message.toString());
+          if (frame.type === "group_call:offer" && !delivered) {
+            firstOffer = message;
+            fallback = setTimeout(() => {
+              if (firstOffer) route.send(firstOffer);
+              firstOffer = undefined;
+              delivered = true;
+            }, 1200);
+            return;
+          }
+          route.send(message);
+          if (frame.type === "group_call:ice" && !delivered) {
+            iceBeforeOffer = true;
+            if (firstOffer) {
+              clearTimeout(fallback);
+              route.send(firstOffer);
+              firstOffer = undefined;
+              delivered = true;
+            }
+          }
+        });
+        route.onClose(() => {
+          clearTimeout(fallback);
+          server.close();
+        });
+      });
+      // Use the demo phone identifiers so this test has a separate OTP budget.
+      for (const [tab, identifier] of [
+        [page, "+15550101"],
+        [bob, "+15550102"],
+        [maya, "+15550103"],
+      ] as const) {
+        await demoLogin(tab, identifier);
+        await tab
+          .getByRole("button", { name: "Engineering Team", exact: true })
+          .click();
+      }
+
+      await page.getByTitle("Voice call", { exact: true }).click();
+      await expect(
+        panel(page).getByText("Waiting for others to join…"),
+      ).toBeVisible();
+      await bob
+        .getByRole("dialog", { name: "Incoming group call" })
+        .getByRole("button", { name: "Join" })
+        .click();
+      await maya
+        .getByRole("dialog", { name: "Incoming group call" })
+        .getByRole("button", { name: "Dismiss" })
+        .click();
+      await expect(
+        maya.getByText("Group call in progress · 2 participants"),
+      ).toBeVisible();
+      await maya.getByRole("button", { name: "Join", exact: true }).click();
+
+      for (const tab of [page, bob, maya]) {
+        await expect(streams(tab)).toHaveCount(2, { timeout: 15000 });
+        await expect.poll(() => readyStreams(tab), { timeout: 15000 }).toBe(2);
+      }
+      expect(iceBeforeOffer).toBe(true);
+
+      await streams(maya).evaluateAll((elements) => {
+        elements.forEach((element) => {
+          (element as HTMLElement).dataset.dockedAudio = "same";
+        });
+      });
+      await panel(maya).getByTitle("Minimize group call").click();
+      const mini = maya.getByRole("region", { name: "Group call mini-bar" });
+      await expect(mini.getByText(/3 participants/)).toBeVisible();
+      await expect(maya.locator("audio[data-docked-audio=same]")).toHaveCount(
+        2,
+      );
+      const dockedAt = await streams(maya)
+        .first()
+        .evaluate((element: HTMLAudioElement) => element.currentTime);
+      await expect
+        .poll(() =>
+          streams(maya)
+            .first()
+            .evaluate((element: HTMLAudioElement) => element.currentTime),
+        )
+        .toBeGreaterThan(dockedAt + 0.1);
+      await panel(bob).getByTitle("Mute group microphone").click();
+      await expect(panel(page).getByLabel("Muted")).toBeVisible();
+      await mini.getByTitle("Leave group call").click();
+
+      await expect(streams(page)).toHaveCount(1);
+      await expect(
+        maya.getByText("Group call in progress · 2 participants"),
+      ).toBeVisible();
+      await maya.getByRole("button", { name: "Join", exact: true }).click();
+      await expect.poll(() => readyStreams(maya), { timeout: 15000 }).toBe(2);
+      await expect.poll(() => readyStreams(bob), { timeout: 15000 }).toBe(2);
+
+      await maya.close();
+      await expect(streams(bob)).toHaveCount(1);
+      await panel(page).getByTitle("Leave group call").click();
+      await expect(
+        panel(bob).getByText("Waiting for others to join…"),
+      ).toBeVisible();
+      await panel(bob).getByTitle("Leave group call").click();
+      await expect(
+        page.locator("section").getByText("Group voice call", { exact: true }),
+      ).toBeVisible();
+      await page.getByTitle("Calls", { exact: true }).click();
+      await expect(
+        page.locator("aside").getByText(/Group voice call · 3 participants/),
+      ).toBeVisible();
+    } finally {
+      await bob.close();
+      await maya.close();
+    }
+  },
+);

@@ -1,5 +1,10 @@
 import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing } from "lucide-react";
-import { callDuration, callLabel, callMetadata } from "@/lib/calls";
+import {
+  callDuration,
+  callLabel,
+  callMetadata,
+  groupCallLabel,
+} from "@/lib/calls";
 import type { Message } from "@/types";
 
 export function CallMessageBubble({
@@ -24,10 +29,14 @@ export function CallMessageBubble({
         <div>
           <p className="font-semibold">
             {call
-              ? callLabel(call.status, own ? "outgoing" : "incoming")
+              ? call.is_group
+                ? groupCallLabel(call.status)
+                : callLabel(call.status, own ? "outgoing" : "incoming")
               : "Voice call"}
           </p>
           <div className="text-xs text-[#666]">
+            {call?.is_group &&
+              `${call.participant_count ?? 0} ${call.participant_count === 1 ? "participant" : "participants"} · `}
             {completed && `${callDuration(call.duration_seconds)} · `}
             <time dateTime={message.created_at}>
               {new Date(message.created_at).toLocaleTimeString([], {

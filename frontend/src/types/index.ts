@@ -1,3 +1,5 @@
+import type { ActiveGroupCallSummary } from "./calls";
+
 export type User = {
   pin_enabled?: boolean;
   id: string;
@@ -33,6 +35,7 @@ export type Conversation = {
   members: User[];
   last_message: Message | null;
   unread_count: number;
+  active_call?: ActiveGroupCallSummary | null;
 };
 export type SocketEvent = { type: string; [key: string]: unknown };
 export type Attachment = {

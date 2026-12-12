@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.core.config import ALLOWED_ORIGINS, DEMO_MODE, PRODUCTION, UPLOAD_DIR
 from app.core.database import SessionLocal, engine
+from app.core.group_call_schema import ensure_sqlite_call_schema
 from app.core.logging_filters import configure_logs
 from app.core.rate_limit import allowed
 from app.core.seed import seed, seed_calls, seed_media
@@ -20,6 +21,7 @@ from app.services.call_manager import recover_calls
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     configure_logs()
+    ensure_sqlite_call_schema(engine)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     with SessionLocal.begin() as db:
         db.execute(update(User).where(User.is_online.is_(True)).values(is_online=False))

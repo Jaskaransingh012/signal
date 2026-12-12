@@ -41,6 +41,8 @@ class ConnectionManager:
                 await self.revoke(family)
 
     async def revoke(self, key: str):
+        from app.services.group_call_manager import group_calls
+
         targets = [
             (user_id, socket)
             for user_id, sockets in self.connections.items()
@@ -51,6 +53,7 @@ class ConnectionManager:
             self.disconnect(user_id, socket)
             with suppress(RuntimeError, OSError):
                 await socket.close(code=4401)
+            await group_calls.disconnected(user_id, socket)
 
     def sockets(self, user_id: str) -> list[WebSocket]:
         return [

@@ -1,13 +1,20 @@
 "use client";
 import { useState } from "react";
-import { Search, SquarePen, UsersRound, CheckCheck } from "lucide-react";
+import { Search, SquarePen, UsersRound, CheckCheck, Phone } from "lucide-react";
 import type { Conversation, User } from "@/types";
-import { callClock, callLabel, callMetadata } from "@/lib/calls";
+import {
+  callClock,
+  callLabel,
+  callMetadata,
+  groupCallLabel,
+} from "@/lib/calls";
+import { useCallStore } from "@/store/useCallStore";
 import { Avatar } from "./Avatar";
 const preview = (message: Conversation["last_message"]) => {
   if (!message) return "Start a conversation";
   if (message.message_type === "call") {
     const call = callMetadata(message.content);
+    if (call?.is_group) return `📞 ${groupCallLabel(call.status)}`;
     if (call?.status === "completed")
       return `📞 Voice call (${callClock(call.duration_seconds)})`;
     return `📞 ${call ? callLabel(call.status, "incoming") : "Voice call"}`;
@@ -43,6 +50,7 @@ export function ConversationList({
   onAdd: () => void;
   onGroup: () => void;
 }) {
+  const activeCalls = useCallStore((s) => s.activeGroupCalls);
   const [query, setQuery] = useState(""),
     [filter, setFilter] = useState<"all" | "unread">("all");
   const visible = chats.filter(
@@ -132,6 +140,14 @@ export function ConversationList({
                     >
                       {chat.name}
                     </span>
+                    {activeCalls[chat.id]?.participant_count > 0 && (
+                      <span
+                        title="Group call in progress"
+                        className="ml-auto rounded-full bg-emerald-100 p-1 text-emerald-800"
+                      >
+                        <Phone size={12} />
+                      </span>
+                    )}
                     <time className="shrink-0 text-[11px] text-[#777]">
                       {time(chat.updated_at)}
                     </time>
