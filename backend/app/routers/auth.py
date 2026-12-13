@@ -1,10 +1,11 @@
+from datetime import timedelta
 from secrets import token_hex
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -17,15 +18,17 @@ from app.core.security import (
     encode_secret,
     get_current_user,
     matches,
+    proof,
     sign,
     unauthorized,
 )
-from app.models import RefreshSession, User, UserKeyBundle, now
+from app.models import OTPChallenge, RefreshSession, User, UserKeyBundle, now
 from app.schemas import (
     Credentials,
     DemoDeviceProof,
     DemoOTP,
     DemoPhone,
+    DemoPINProof,
     OTPRequest,
     OTPVerify,
     PinChange,
@@ -84,14 +87,18 @@ def request_demo_otp(
     if (
         existing
         and not local_demo_login(request)
+        and not existing.pin_hash
         and not db.get(UserKeyBundle, existing.id)
     ):
         raise HTTPException(
             409,
-            "This account has no registered browser key. Use an existing signed-in browser to finish setting up encryption.",
+            "This account has no sign-in PIN or registered browser key. Set a PIN from an existing signed-in session.",
         )
     challenges.challenge(db, "demo:" + body.phone_number, "123456")
-    return {"requires_profile": existing is None}
+    return {
+        "requires_profile": existing is None,
+        **({"pin_available": True} if existing and existing.pin_hash else {}),
+    }
 
 
 @router.post("/demo-otp", status_code=201)
@@ -109,14 +116,36 @@ def demo_otp(
     returning = demo_account(db, body.phone_number)
     if returning:
         response.status_code = 200
-        if local_demo_login(request):
-            return challenges.finish_login(db, returning, request)
         returning = sessions.lock_user(db, returning.id)
         if returning is None:
             raise unauthorized()
         bundle = db.get(UserKeyBundle, returning.id)
+        if body.use_pin or (
+            bundle is None and returning.pin_hash and not local_demo_login(request)
+        ):
+            if not returning.pin_hash:
+                raise HTTPException(
+                    409, "Set a six-digit PIN from an existing signed-in device first."
+                )
+            token = sign(
+                returning.id,
+                "demo-pin",
+                returning.token_version,
+                credential=proof(
+                    "demo-pin-credential:" + returning.id, returning.pin_hash
+                ),
+            )
+            challenges.challenge(
+                db, "demo-pin:" + returning.id, token, attempt_window=timedelta(hours=1)
+            )
+            return {"requires_demo_pin": True, "demo_pin_challenge": token}
+        if local_demo_login(request):
+            return challenges.finish_login(db, returning, request)
         if bundle is None:
-            raise HTTPException(409, "This account has no registered browser key.")
+            raise HTTPException(
+                409,
+                "Set a PIN or register a browser key from an existing signed-in session.",
+            )
         token = sign(
             returning.id,
             "demo-device",
@@ -205,6 +234,58 @@ def demo_device(
         ) from None
     challenges.consume(db, "demo-device:" + user.id, body.challenge)
     return challenges.finish_login(db, user, request)
+
+
+def private_demo_pin(value: str) -> bool:
+    return (
+        len(value) == 6
+        and len(set(value)) > 1
+        and value
+        not in {
+            "123456",
+            "654321",
+            "012345",
+            "987654",
+            "123123",
+            "121212",
+            "112233",
+        }
+    )
+
+
+@router.post("/demo-pin")
+def demo_pin(
+    body: DemoPINProof,
+    request: Request,
+    db: Session = Depends(get_db),
+    limits: SlidingWindow = Depends(get_limiter),
+):
+    if settings.otp_provider != "demo":
+        raise HTTPException(404, "Demo sign-in is unavailable")
+    limits.check(request, "demo-pin", 20)
+    claims = decode(body.challenge, "demo-pin")
+    user = sessions.lock_user(db, claims["sub"])
+    if (
+        user is None
+        or user.auth_kind != "demo"
+        or user.token_version != claims["tv"]
+        or not user.pin_hash
+        or proof("demo-pin-credential:" + user.id, user.pin_hash)
+        != claims.get("credential")
+    ):
+        raise unauthorized()
+
+    identifier = "demo-pin:" + user.id
+    challenges.consume(
+        db,
+        identifier,
+        body.challenge,
+        user.pin_hash if private_demo_pin(body.pin) else None,
+        body.pin,
+        lock_until_expiry=True,
+    )
+    db.execute(delete(OTPChallenge).where(OTPChallenge.identifier == identifier))
+    return sessions.issue(db, user, request)
 
 
 @router.post("/request-otp")
@@ -352,6 +433,11 @@ def change_pin(db, user, request, limits, current_pin, new_pin):
     user = sessions.lock_user(db, user.id)
     if user.pin_hash and (not current_pin or not matches(user.pin_hash, current_pin)):
         raise HTTPException(400, "Incorrect current PIN")
+    if user.auth_kind == "demo" and new_pin and not private_demo_pin(new_pin):
+        raise HTTPException(
+            400,
+            "Choose a private six-digit PIN different from the demo code or common sequences.",
+        )
     user.pin_hash = encode_secret(new_pin) if new_pin else None
     db.commit()
     return sessions.private_user(user)

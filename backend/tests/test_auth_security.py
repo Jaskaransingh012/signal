@@ -154,7 +154,8 @@ def test_demo_device_sign_in_reopens_expired_account(client, monkeypatch):
     assert me(client, created).status_code == 401
     assert rotate(client, created).status_code == 401
     assert client.post(path + "/request", json=opts).json() == {
-        "requires_profile": False
+        "requires_profile": False,
+        "pin_available": True,
     }
     entered = client.post(path, json=submitted)
     assert entered.status_code == 200
@@ -186,6 +187,91 @@ def test_demo_device_sign_in_reopens_expired_account(client, monkeypatch):
     assert resumed.json()["user"]["id"] == account
     assert resumed.json()["user"]["demo_phone_number"] == number
     assert client.post(device_path, json=proof).status_code == 400
+    with SessionLocal() as db:
+        assert (
+            len(
+                db.scalars(
+                    select(User.id).where(User.demo_phone_number == number)
+                ).all()
+            )
+            == 1
+        )
+
+
+def test_demo_pin_opens_same_account_without_the_browser_key(client, monkeypatch):
+    monkeypatch.setattr(
+        auth_router, "settings", replace(auth_router.settings, otp_provider="demo")
+    )
+    path = ROOT + "demo-otp"
+    number = "+12025550139"
+    phone = {"phone_number": number}
+    code = {**phone, "code": "123456"}
+    pin = "795068"
+
+    def begin():
+        status = client.post(path + "/request", json=phone)
+        assert status.status_code == 200, status.text
+        reply = client.post(path, json={**code, "use_pin": True})
+        assert reply.status_code == 200, reply.text
+        bundle = reply.json()
+        assert bundle["requires_demo_pin"] is True
+        assert "access_token" not in bundle and "requires_device_proof" not in bundle
+        return bundle["demo_pin_challenge"]
+
+    def verify_pin(challenge, value):
+        return client.post(
+            ROOT + "demo-pin", json={"challenge": challenge, "pin": value}
+        )
+
+    assert client.post(path + "/request", json=phone).status_code == 200
+    initial = client.post(
+        path, json={**code, "display_name": "Cross-device Demo"}
+    ).json()
+    uid = initial["user"]["id"]
+    assert (
+        client.post(
+            ROOT + "pin", headers=bearer(initial), json={"pin": "123456"}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            ROOT + "pin", headers=bearer(initial), json={"pin": pin}
+        ).status_code
+        == 200
+    )
+    with SessionLocal.begin() as db:
+        db.execute(
+            update(RefreshSession)
+            .where(RefreshSession.user_id == uid)
+            .values(expires_at=now() - timedelta(seconds=1))
+        )
+    assert me(client, initial).status_code == 401
+
+    ticket = begin()
+    assert verify_pin(ticket, "123456").json()["detail"]["remaining_attempts"] == 4
+    ticket = begin()
+    assert verify_pin(ticket, "795069").json()["detail"]["remaining_attempts"] == 3
+    ticket = begin()
+    assert verify_pin(ticket, "795069").json()["detail"]["remaining_attempts"] == 2
+    assert verify_pin(ticket, "795069").json()["detail"]["remaining_attempts"] == 1
+    assert verify_pin(ticket, "795069").status_code == 429
+    ticket = begin()
+    limited = verify_pin(ticket, pin)
+    assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 30
+
+    with SessionLocal.begin() as db:
+        db.execute(
+            update(OTPChallenge)
+            .where(OTPChallenge.identifier == "demo-pin:" + uid)
+            .values(expires_at=now() - timedelta(seconds=1))
+        )
+    ticket = begin()
+    signed_in = verify_pin(ticket, pin)
+    assert signed_in.status_code == 200, signed_in.text
+    assert signed_in.json()["user"]["id"] == uid
+    assert signed_in.json()["user"]["demo_phone_number"] == number
+    assert verify_pin(ticket, pin).status_code == 400
     with SessionLocal() as db:
         assert (
             len(

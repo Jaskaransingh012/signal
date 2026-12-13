@@ -160,6 +160,7 @@ class DemoPhone(BaseModel):
 
 class DemoOTP(DemoPhone):
     display_name: Name | None = None
+    use_pin: bool = False
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
@@ -168,6 +169,13 @@ class DemoDeviceProof(BaseModel):
 
     challenge: str = Field(max_length=2048)
     signature: Signature
+
+
+class DemoPINProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge: str = Field(max_length=2048)
+    pin: str = Field(pattern=r"^[0-9]{6}$")
 
 
 class ProfileComplete(BaseModel):

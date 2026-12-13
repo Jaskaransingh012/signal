@@ -10,6 +10,7 @@ type Step =
   | "demo-phone"
   | "code"
   | "demo"
+  | "demo-pin"
   | "pin"
   | "profile"
   | "login"
@@ -21,6 +22,7 @@ const titles = {
   "demo-phone": "Sign in with your phone number",
   code: "Enter your code",
   demo: "Enter your demo code",
+  "demo-pin": "Enter your private PIN",
   pin: "Enter your Signal PIN",
   profile: "Set up your profile",
   login: "Sign in with password",
@@ -31,6 +33,7 @@ const actions = {
   "demo-phone": "Continue",
   code: "Verify code",
   demo: "Verify code",
+  "demo-pin": "Sign in",
   pin: "Verify PIN",
   profile: "Finish setup",
   login: "Sign in",
@@ -134,6 +137,8 @@ export function AuthScreen() {
     [clock, setClock] = useState(0),
     [expired, setExpired] = useState(false);
   const [demoProfile, setDemoProfile] = useState(true);
+  const [demoPinAvailable, setDemoPinAvailable] = useState(false);
+  const [useDemoPin, setUseDemoPin] = useState(false);
   const [phoneMode, setPhoneMode] = useState<
     "login" | "register" | undefined
   >();
@@ -185,6 +190,8 @@ export function AuthScreen() {
   async function sendDemo() {
     const result = await api.requestDemoOtp(demoPhone);
     setDemoProfile(result.requires_profile);
+    setDemoPinAvailable(!!result.pin_available);
+    setUseDemoPin(!!result.pin_available);
     change("demo");
   }
   function finish(result: LoginResult) {
@@ -212,7 +219,13 @@ export function AuthScreen() {
             demoPhone,
             demoProfile ? name.trim() : undefined,
             code,
+            useDemoPin,
           );
+          if ("requires_demo_pin" in result) {
+            setToken(result.demo_pin_challenge);
+            change("demo-pin");
+            return;
+          }
           if ("requires_device_proof" in result) {
             const signature = await signDemoDeviceChallenge(result);
             return finish(
@@ -223,6 +236,8 @@ export function AuthScreen() {
         }
         case "pin":
           return finish(await api.verifyPin(token, pin));
+        case "demo-pin":
+          return finish(await api.verifyDemoPIN(token, pin));
         case "profile":
           return finish(
             await api.complete(token, name.trim(), color, pin || undefined),
@@ -239,6 +254,7 @@ export function AuthScreen() {
     (step === "demo" &&
       ((demoProfile && !name.trim()) || !/^\d{6}$/.test(code))) ||
     (step === "profile" && !name.trim()) ||
+    (step === "demo-pin" && pin.length !== 6) ||
     ((step === "pin" || (step === "profile" && pin !== "")) && pin.length < 4);
   return (
     <main className="grid min-h-screen place-items-center bg-[#f3f6fc] p-4 text-slate-900">
@@ -267,7 +283,7 @@ export function AuthScreen() {
           </button>
         )}
         <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-[#2c6bed] text-white">
-          {step === "pin" ? (
+          {step === "pin" || step === "demo-pin" ? (
             <ShieldCheck size={31} />
           ) : (
             <MessageCircle size={31} />
@@ -380,6 +396,16 @@ export function AuthScreen() {
               Enter the demo code <strong>123456</strong>.
             </p>
             <CodeInput value={code} onChange={setCode} />
+            {demoPinAvailable && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={!useDemoPin}
+                  onChange={(event) => setUseDemoPin(!event.target.checked)}
+                />
+                Use this browser’s saved key
+              </label>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -408,18 +434,18 @@ export function AuthScreen() {
             </div>
           </fieldset>
         )}
-        {(step === "profile" || step === "pin") && (
+        {(step === "profile" || step === "pin" || step === "demo-pin") && (
           <label className="block text-sm">
             {step === "profile"
               ? "Registration Lock PIN (optional)"
               : "Signal PIN"}
             <input
               type="password"
-              autoFocus={step === "pin"}
+              autoFocus={step !== "profile"}
               autoComplete="off"
               inputMode="numeric"
-              pattern="[0-9]{4,6}"
-              placeholder="4–6 digits"
+              pattern={step === "demo-pin" ? "[0-9]{6}" : "[0-9]{4,6}"}
+              placeholder={step === "demo-pin" ? "6 digits" : "4–6 digits"}
               value={pin}
               onChange={(e) => setPin(digits(e.target.value))}
               className={input}

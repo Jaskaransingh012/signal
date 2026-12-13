@@ -73,6 +73,7 @@ export function SettingsModal({
     }
   }
   function pinField(label: string, value: string, change: (s: string) => void) {
+    const demoNewPin = !!user.demo_phone_number && label === "New PIN";
     return (
       <label className="block text-sm">
         {label}
@@ -81,12 +82,12 @@ export function SettingsModal({
           inputMode="numeric"
           required
           autoComplete="off"
-          pattern="[0-9]{4,6}"
+          pattern={demoNewPin ? "[0-9]{6}" : "[0-9]{4,6}"}
           value={value}
           onChange={(e) =>
             change(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
           }
-          placeholder="4–6 digits"
+          placeholder={demoNewPin ? "6 digits" : "4–6 digits"}
           className={field}
         />
       </label>
@@ -180,8 +181,9 @@ export function SettingsModal({
               </button>
             </div>
             <p className="text-sm leading-5 text-slate-600">
-              Require a PIN on your next sign-in. Keep it safe. There is no PIN
-              recovery.
+              {user.demo_phone_number
+                ? "Set a private six-digit PIN to open the same account on another device. Choose a PIN different from the demo code."
+                : "Require a PIN on your next sign-in. Keep it safe. There is no PIN recovery."}
             </p>
             {!edit && (
               <div className="flex gap-4 text-sm font-semibold text-blue-700">
