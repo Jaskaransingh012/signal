@@ -1,17 +1,20 @@
 "use client";
-import { MessageCircle, Phone, Settings } from "lucide-react";
+import { CirclePlay, MessageCircle, Phone, Settings } from "lucide-react";
 import type { User } from "@/types";
 import { Avatar } from "./Avatar";
+export type NavTab = "chats" | "calls" | "stories";
 export function NavRail({
   user,
   onSettings,
   tab,
   onTab,
+  storiesUnread,
 }: {
   user: User;
   onSettings: () => void;
-  tab: "chats" | "calls";
-  onTab: (tab: "chats" | "calls") => void;
+  tab: NavTab;
+  onTab: (tab: NavTab) => void;
+  storiesUnread: boolean;
 }) {
   return (
     <nav className="flex w-16 shrink-0 flex-col items-center gap-5 border-r border-[#e2e2e2] bg-[#efefef] py-5">
@@ -23,6 +26,7 @@ export function NavRail({
         [
           ["chats", "Chats", MessageCircle],
           ["calls", "Calls", Phone],
+          ["stories", "Stories", CirclePlay],
         ] as const
       ).map(([id, label, Icon]) => (
         <button
@@ -36,6 +40,12 @@ export function NavRail({
             <span className="absolute -left-[22px] top-0 h-7 w-[3px] rounded-r bg-[#2C6BED]" />
           )}
           <Icon size={25} />
+          {id === "stories" && storiesUnread && (
+            <span
+              aria-label="Unviewed stories"
+              className="absolute -right-1 -top-1 size-2.5 rounded-full bg-[#2C6BED] ring-2 ring-[#efefef]"
+            />
+          )}
         </button>
       ))}
 

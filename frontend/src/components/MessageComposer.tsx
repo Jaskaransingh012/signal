@@ -32,7 +32,7 @@ export function MessageComposer({
   onMedia,
   onTyping,
 }: {
-  onSend: (text: string) => boolean;
+  onSend: (text: string) => Promise<boolean>;
   onMedia: (
     file: File,
     type: Kind | "voice",
@@ -127,7 +127,10 @@ export function MessageComposer({
       return;
     }
     if (!trimmed) return;
-    if (onSend(trimmed)) {
+    setBusy(true);
+    const sent = await onSend(trimmed);
+    setBusy(false);
+    if (sent) {
       setText("");
       if (textarea.current) textarea.current.style.height = "auto";
     }

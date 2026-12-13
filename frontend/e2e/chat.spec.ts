@@ -48,7 +48,13 @@ async function demoLogin(page: Page, identifier: string) {
     david: "+15550104",
     elena: "+15550105",
   };
+  const enrollment = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/keys/bundle") &&
+      response.request().method() === "PUT",
+  );
   await enterDeliveredCode(page, fixtures[identifier] ?? identifier);
+  expect((await enrollment).ok()).toBe(true);
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
   await expect(page.getByText("Reconnecting...")).toHaveCount(0);
 }
@@ -178,6 +184,13 @@ test("two users exchange messages and logout survives reload", async ({
   const other = await browser.newPage();
   page.setDefaultTimeout(20000);
   other.setDefaultTimeout(20000);
+  const sent: string[] = [];
+  page.on("websocket", (socket) =>
+    socket.on("framesent", ({ payload }) => {
+      const value = payload.toString();
+      if (value.includes('"type":"message:send"')) sent.push(value);
+    }),
+  );
   await demoLogin(page, "alice");
   await demoLogin(other, "bob");
   await page.getByRole("button", { name: /Bob Rivera/ }).click();
@@ -185,17 +198,97 @@ test("two users exchange messages and logout survives reload", async ({
   await page.getByTitle("Send message").click();
   await other.getByRole("button", { name: /Alice Chen/ }).click();
   await expect(other.locator("section").getByText("hello bob")).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).not.toContain("hello bob");
+  expect(JSON.parse(sent[0])).toMatchObject({
+    is_encrypted: true,
+    encryption_metadata: { version: 1 },
+  });
   await other.getByLabel("Message", { exact: true }).fill("hello alice");
   await other.getByTitle("Send message").click();
   await expect(page.getByText("hello alice").first()).toBeVisible();
+  const openSafety = async (tab: Page) => {
+    await tab.getByTitle("Chat info").click();
+    await tab.getByRole("button", { name: "View safety number" }).click();
+    const modal = tab.getByRole("dialog", { name: "Safety number" });
+    await expect(modal.getByText(/^\d{5}$/)).toHaveCount(12);
+    return modal;
+  };
+  const [aliceSafety, bobSafety] = await Promise.all([
+    openSafety(page),
+    openSafety(other),
+  ]);
+  expect(await aliceSafety.getByText(/^\d{5}$/).allTextContents()).toEqual(
+    await bobSafety.getByText(/^\d{5}$/).allTextContents(),
+  );
+  const marker = aliceSafety.getByRole("checkbox", {
+    name: "Mark as verified",
+  });
+  await marker.click();
+  await expect(marker).toBeChecked();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByText("hello alice").first()).toBeVisible();
+  const verifiedSafety = await openSafety(page);
+  await expect(
+    verifiedSafety.getByRole("checkbox", { name: "Mark as verified" }),
+  ).toBeChecked();
+  await verifiedSafety
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
   await page.getByTitle("Settings").click();
   await page.getByText("Log out", { exact: true }).click();
   await expect(page.getByText("Welcome to Signal")).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByText("Welcome to Signal")).toBeVisible();
   await other.close();
+});
+
+test("a text story shares with a selected connection and supports private replies", async ({
+  page,
+  browser,
+}) => {
+  const viewer = await browser.newPage();
+  try {
+    await demoLogin(page, "alice");
+    await demoLogin(viewer, "bob");
+    await page.getByTitle("Stories", { exact: true }).click();
+    await page.getByRole("button", { name: "Add story" }).click();
+    await page
+      .getByRole("textbox", { name: "Story text" })
+      .fill("A story just for Bob");
+    await page.getByLabel("Audience").selectOption("only");
+    await page.getByRole("checkbox", { name: "Bob Rivera" }).check();
+    await page.getByRole("button", { name: "Post story" }).click();
+    await expect(
+      page.getByRole("dialog", { name: "Add to your story" }),
+    ).toHaveCount(0);
+
+    await viewer.getByTitle("Stories", { exact: true }).click();
+    await viewer.getByRole("button", { name: "Alice Chen" }).click();
+    const story = viewer.getByRole("dialog", { name: "Story viewer" });
+    await expect(story.getByText("A story just for Bob")).toBeVisible();
+    await story
+      .getByRole("textbox", { name: "Reply privately to Alice Chen" })
+      .fill("A private story reply");
+    await story.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(
+      story.getByRole("textbox", { name: "Reply privately to Alice Chen" }),
+    ).toHaveValue("");
+
+    await page.getByRole("button", { name: /My Story/ }).click();
+    const ownStory = page.getByRole("dialog", { name: "Story viewer" });
+    await ownStory.getByRole("button", { name: "Viewed by 1" }).click();
+    await expect(ownStory.getByText("Bob Rivera")).toBeVisible();
+    await ownStory.getByRole("button", { name: "Close story" }).click();
+    await page.getByTitle("Chats", { exact: true }).click();
+    await page.getByRole("button", { name: /Bob Rivera/ }).click();
+    await expect(
+      page.locator("section").getByText("A private story reply"),
+    ).toBeVisible();
+    await expect(page.getByText("Reply to Alice Chen’s story")).toBeVisible();
+  } finally {
+    await viewer.close();
+  }
 });
 
 test("new user profile, PIN login, sessions and global logout", async ({
@@ -420,7 +513,7 @@ voiceTest(
       const {
         attachments: [attachment],
       } = await response.json();
-      expect(attachment.mime_type).toBe("audio/webm");
+      expect(attachment.mime_type).toBe("application/octet-stream");
 
       const play = recipient.getByTitle("Play voice note").last();
       await expect(play).toBeEnabled();

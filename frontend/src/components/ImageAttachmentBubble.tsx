@@ -17,6 +17,7 @@ export function ImageAttachmentBubble({
 }) {
   const { blobUrl, loading, error, downloadFile } = useAuthenticatedMedia(
     item.url,
+    item.decryption,
   );
   const [open, setOpen] = useState(false);
 

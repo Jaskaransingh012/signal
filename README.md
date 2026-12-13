@@ -2,7 +2,7 @@
 
 A desktop-style messenger built with Next.js, React, Zustand, FastAPI, SQLite, SQLAlchemy and Alembic. It supports direct and group chats, contacts, typing indicators, presence and receipts.
 
-The server stores readable message content. HTTPS protects the API transport and WebRTC encrypts call media with DTLS-SRTP. The app does not implement Signal Protocol end-to-end message encryption. New group members can read earlier messages.
+New browser messages and attachments use client-side encryption. Older messages keep their original storage format. WebRTC encrypts live call media. Stories are access-controlled by the backend and their contents are readable by the service.
 
 ## Run locally
 
@@ -98,7 +98,7 @@ Configure the provider using the [Resend email API](https://resend.com/docs/api-
 
 For a demo deployment, set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1`. Visitors enter a phone number and then see the demo code `123456`. Other users can find demo profiles by number or display name. Each number can create one demo profile. A development server accessed directly through loopback lets returning demo users reopen the same account and ID. The demo number is stored separately from verified sign-in identities.
 
-To use a private AWS S3 bucket on Render or locally, set `MEDIA_STORAGE=s3`, `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` in the environment. Grant `s3:ListBucket` on the bucket for readiness and `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on `attachments/*`. Keep the credentials in secret environment variables. With `MEDIA_STORAGE=s3`, new uploads use S3 and existing disk or database attachments remain readable from their original storage. Set `MAX_FILE_SIZE_MB` and `NEXT_PUBLIC_MAX_FILE_SIZE_MB` together to override the default 25 MB file limit. Voice notes have a separate 10 MB limit.
+To use a private AWS S3 bucket on Render or locally, set `MEDIA_STORAGE=s3`, `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` in the environment. Grant `s3:ListBucket` on the bucket for readiness and `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on `attachments/*` and `stories/*`. Keep the credentials in secret environment variables. With `MEDIA_STORAGE=s3`, new uploads use S3 and existing disk or database attachments remain readable from their original storage. Set `MAX_FILE_SIZE_MB` and `NEXT_PUBLIC_MAX_FILE_SIZE_MB` together to override the default 25 MB file limit. Voice notes have a separate 10 MB limit.
 
 On Vercel, use the external PostgreSQL `DATABASE_URL` and set `SIGNAL_AWS_S3_BUCKET`, `SIGNAL_AWS_REGION`, `SIGNAL_AWS_ACCESS_KEY_ID`, and `SIGNAL_AWS_SECRET_ACCESS_KEY` for the private AWS bucket. The `SIGNAL_` prefix keeps the app's storage credentials separate from marketplace integration variables.
 
@@ -141,6 +141,22 @@ alembic check
 - Reusing client_temp_id in the same conversation as the same sender returns the stored message. Check unconfirmed messages before resending.
 - History loads 200 messages per page. Search covers loaded messages. Opening a conversation marks pending receipts read. Delivered indicates an online connection without device acknowledgment.
 
+## Browser message encryption and safety numbers
+
+Each account uses one active browser identity. The browser uses Web Crypto to generate non-extractable P-256 ECDH identity, signed pre-key, and one-time pre-key pairs, plus a P-256 ECDSA signing pair. It stores private `CryptoKey` objects in IndexedDB. The authenticated public key directory stores the signed public bundle and atomically claims a one-time public key for each recipient when available. The browser replenishes the pool below ten unused keys.
+
+For each message the browser generates a fresh AES-256-GCM message key and a random 96-bit IV. It verifies each recipient's signed pre-key, combines ECDH results with HKDF-SHA256, and encrypts one copy of the message key for each current chat member and the sender. The sender signs the ciphertext and recipient envelope. The client also encrypts attachment bytes, caption, original filename, MIME type, and waveform before uploading. The server stores and relays ciphertext and the delivery envelope. Account IDs, conversation membership, timestamps, attachment sizes and types, duration, reactions, receipts, and reply references remain visible to the service. Existing plaintext history remains readable. New user messages require an encrypted envelope, including messages from API clients.
+
+In Chat Info, compare the 60-digit SHA-256 fingerprint calculated from the two pinned public identity and signing keys. Marking it verified saves the decision in IndexedDB. The fingerprint grid is a visual comparison aid. A key change clears verification and pauses sending until the user verifies the replacement. Messages addressed to a cleared or replaced browser key may no longer decrypt.
+
+This project-specific public-key envelope is incompatible with Signal's protocol and does not use a Double Ratchet. First use relies on the key directory until users compare safety numbers. The client retains private one-time keys for saved history, so compromise of the browser may expose past messages. A server that can alter the served JavaScript or an attacker with script execution in the app's origin can access plaintext in that browser. Read the [Signal protocol specifications](https://signal.org/docs/) for the distinct Signal key agreement and ratchet design.
+
+## Stories
+
+Stories supports text, photos and videos. The backend uses the author's current contact list together with the chosen audience. It independently checks each feed, media, view and reply request. Viewer identities and counts are author-only. Private replies use the direct chat's encryption and include an encrypted snippet when available.
+
+Media requires `MEDIA_STORAGE=s3` and a private bucket with object permissions for `stories/*`. Files use S3 server-side encryption and are streamed through authenticated endpoints with byte-range support. The API stops serving a story at its 24-hour deadline. The expiration worker deletes expired rows, view receipts and S3 objects while the backend is running, retrying failed object deletes. On request-driven infrastructure, physical deletion requires an active invocation or an external scheduled cleanup. Stories themselves use server-side access control.
+
 ## Verification
 
 In backend with the virtual environment active run
@@ -169,7 +185,7 @@ For installed Chrome use `CHROME_CHANNEL=chrome npm test`. Browser tests use loo
 
 [GitHub Checks](.github/workflows/checks.yml) runs backend and frontend checks for pull requests targeting `main` and pushes to `main`. The linked Vercel project builds and deploys `main` using the repository-root [vercel.json](vercel.json), which defines both the Next.js frontend and FastAPI backend. Keep production database, provider, and S3 credentials in Vercel.
 
-[Vercel production smoke checks](.github/workflows/ci-cd.yml) checks the public frontend, `/health`, and `/ready` after a successful production deployment from `main`. The same workflow can be run manually from GitHub Actions.
+Use the production `/health` and `/ready` endpoints to verify database and attachment storage after a Vercel deployment.
 
 ## Manual AWS EC2 backend and Amplify frontend setup
 
@@ -193,7 +209,7 @@ The explicit `-f docker-compose.yml` selects the EC2 stack. Keep the same Compos
 - Keep one API process and one replica. Rate limits, presence, socket routing and disconnect notifications are process-local. Load-test database latency, reconnect bursts and large groups before sizing the service. Some async routes perform synchronous database work.
 - Confirm real delivery, identity verification, account recovery, abuse reporting and data retention before opening registration to the public. Do not use the shared evaluator environment for private data.
 - Monitor failed sign-ins, HTTP 429/5xx responses, socket disconnects, storage growth and backup freshness. Exclude authorization headers, tokens, PINs, codes and message bodies from logs. Test restoration on an isolated instance.
-- Obtain independent security and privacy review before handling sensitive messages. End-to-end confidentiality requires changes to the messaging and key architecture.
+- Obtain independent security and privacy review before handling sensitive messages. The browser envelope protocol requires independent cryptographic review before use with sensitive messages.
 
 ## Contacts and group administration
 

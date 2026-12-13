@@ -10,9 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
 from app.core.group_call_schema import ensure_sqlite_call_schema
-from app.core.message_schema import ensure_sqlite_message_schema
-from app.core.seed import seed
-from app.models import CallLog, CallParticipant, Conversation, User, now
+from app.models import CallLog, CallParticipant, User, now, uid
 
 from .conftest import auth, ws_url
 from .test_group_voice_calls import active, user_id
@@ -283,8 +281,7 @@ def test_video_schema_upgrade_preserves_existing_participants(tmp_path, startup_
             command.upgrade(config, revision)
 
     migrate("e4c2b5a18d32")
-    # The fixture seeds with the current message models while exercising the older call schema.
-    ensure_sqlite_message_schema(engine)
+    # Seed only the user and group required by the old call schema.
     with engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER TABLE users ADD COLUMN verified_email VARCHAR(100)"
@@ -292,13 +289,30 @@ def test_video_schema_upgrade_preserves_existing_participants(tmp_path, startup_
         connection.exec_driver_sql(
             "ALTER TABLE users ADD COLUMN demo_phone_number VARCHAR(16)"
         )
-    with Session(engine) as db:
-        seed(db)
     with Session(engine) as db, db.begin():
-        chat = db.scalar(select(Conversation).where(Conversation.type == "group"))
+        caller = User(
+            username="legacy_caller",
+            display_name="Legacy caller",
+            password_hash="!",
+            avatar_initials="LC",
+        )
+        db.add(caller)
+        db.flush()
+        chat_id = uid()
+        db.execute(
+            text(
+                "INSERT INTO conversations (id, type, name, created_by, created_at, updated_at) "
+                "VALUES (:id, 'group', 'Legacy group', :caller, :now, :now)"
+            ),
+            {
+                "id": chat_id,
+                "caller": caller.id,
+                "now": now().replace(tzinfo=None).isoformat(sep=" "),
+            },
+        )
         log = CallLog(
-            conversation_id=chat.id,
-            caller_id=chat.created_by,
+            conversation_id=chat_id,
+            caller_id=caller.id,
             is_group=True,
             status="completed",
             ended_at=now(),
@@ -306,7 +320,7 @@ def test_video_schema_upgrade_preserves_existing_participants(tmp_path, startup_
         db.add(log)
         db.flush()
         row = CallParticipant(
-            call_id=log.id, user_id=chat.created_by, status="left", left_at=now()
+            call_id=log.id, user_id=caller.id, status="left", left_at=now()
         )
         db.add(row)
         db.flush()

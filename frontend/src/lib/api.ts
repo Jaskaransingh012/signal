@@ -1,3 +1,4 @@
+import type { Envelope } from "@/lib/crypto/e2ee";
 import type { ActiveGroupCall, CallHistoryItem } from "@/types/calls";
 import type {
   Conversation,
@@ -171,11 +172,13 @@ export const api = {
     duration_ms?: number,
     waveform?: number[],
     replyTo?: string | null,
+    envelope?: Envelope,
   ) => {
     const form = new FormData();
     form.set("file", file);
     form.set("attachment_type", attachment_type);
     form.set("content", content);
+    if (envelope) form.set("encryption_metadata", JSON.stringify(envelope));
     form.set("client_temp_id", client_temp_id);
     if (duration_ms !== undefined) form.set("duration_ms", String(duration_ms));
     if (waveform) form.set("waveform", JSON.stringify(waveform));

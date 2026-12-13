@@ -7,7 +7,10 @@ from pydantic import (
     SecretStr,
     StringConstraints,
     field_validator,
+    model_validator,
 )
+
+from app.schemas.encryption import EncryptionEnvelope, validate_ciphertext
 
 
 class Credentials(BaseModel):
@@ -74,7 +77,9 @@ class MemberRoleUpdate(BaseModel):
 
 class MessageSend(BaseModel):
     conversation_id: str
-    content: str = Field(min_length=1, max_length=4000)
+    content: str = Field(min_length=1, max_length=24576)
+    is_encrypted: bool = False
+    encryption_metadata: EncryptionEnvelope | None = None
     client_temp_id: str | None = Field(default=None, min_length=1, max_length=100)
     reply_to_message_id: str | None = Field(default=None, min_length=1, max_length=36)
 
@@ -82,6 +87,16 @@ class MessageSend(BaseModel):
     @classmethod
     def strip_text(cls, value: str) -> str:
         return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def check_encryption(self):
+        if self.is_encrypted != (self.encryption_metadata is not None):
+            raise ValueError("Invalid encryption metadata")
+        if self.is_encrypted:
+            validate_ciphertext(self.content)
+        elif len(self.content) > 4000:
+            raise ValueError("Message is too long")
+        return self
 
 
 class ReactionUpdate(BaseModel):

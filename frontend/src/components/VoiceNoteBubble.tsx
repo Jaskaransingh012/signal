@@ -16,7 +16,7 @@ export function VoiceNoteBubble({
   item: Attachment;
   own: boolean;
 }) {
-  const { blobUrl, loading, error } = useAuthenticatedMedia(item.url);
+  const { blobUrl, loading, error } = useAuthenticatedMedia(item.url, item.decryption);
   const audio = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);

@@ -1,5 +1,8 @@
+import json
+
 from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -25,6 +28,33 @@ def member_or_403(
     if not member:
         raise HTTPException(403, "Not a conversation member")
     return member
+
+
+def get_or_create_direct(db: Session, user_id: str, peer_id: str) -> Conversation:
+    key = ":".join(sorted((user_id, peer_id)))
+    existing = db.scalar(select(Conversation).where(Conversation.direct_key == key))
+    if existing:
+        return existing
+    try:
+        with db.begin_nested():
+            chat = Conversation(type="direct", created_by=user_id, direct_key=key)
+            db.add(chat)
+            db.flush()
+            db.add_all(
+                [
+                    ConversationMember(
+                        conversation_id=chat.id, user_id=user_id, role="admin"
+                    ),
+                    ConversationMember(conversation_id=chat.id, user_id=peer_id),
+                ]
+            )
+            db.flush()
+        return chat
+    except IntegrityError:
+        existing = db.scalar(select(Conversation).where(Conversation.direct_key == key))
+        if existing is None:
+            raise
+        return existing
 
 
 def user_dict(user: User) -> dict:
@@ -86,6 +116,13 @@ def message_dict(
         "conversation_id": msg.conversation_id,
         "sender_id": msg.sender_id,
         "content": msg.content,
+        "is_encrypted": msg.is_encrypted,
+        "encryption_metadata": json.loads(msg.encryption_metadata)
+        if msg.encryption_metadata
+        else None,
+        "story_reply_preview": json.loads(msg.story_reply_preview)
+        if msg.story_reply_preview
+        else None,
         "message_type": msg.message_type,
         "client_temp_id": msg.client_temp_id,
         "created_at": msg.created_at,

@@ -118,6 +118,9 @@ class Message(Base):
     )
     sender_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     content: Mapped[str] = mapped_column(Text)
+    is_encrypted: Mapped[bool] = mapped_column(default=False, server_default=false())
+    encryption_metadata: Mapped[str | None] = mapped_column(Text)
+    story_reply_preview: Mapped[str | None] = mapped_column(Text)
     message_type: Mapped[str] = mapped_column(String(10), default="text")
     client_temp_id: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now, index=True)
@@ -277,3 +280,67 @@ class CallParticipant(Base):
     joined_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
     left_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     status: Mapped[str] = mapped_column(String(10))
+
+
+class UserKeyBundle(Base):
+    __tablename__ = "user_key_bundles"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    identity_public_key: Mapped[str] = mapped_column(Text)
+    signing_public_key: Mapped[str] = mapped_column(Text)
+    signed_pre_key: Mapped[str] = mapped_column(Text)
+    signed_pre_key_signature: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+
+
+class OneTimePreKey(Base):
+    __tablename__ = "one_time_pre_keys"
+    __table_args__ = (UniqueConstraint("user_id", "key_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    key_id: Mapped[str] = mapped_column(String(64))
+    public_key: Mapped[str] = mapped_column(Text)
+    consumed: Mapped[bool] = mapped_column(default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+
+
+class Story(Base):
+    __tablename__ = "stories"
+    __table_args__ = (
+        CheckConstraint("story_type IN ('text', 'image', 'video')"),
+        CheckConstraint("privacy_mode IN ('contacts', 'except', 'only')"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    author_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    story_type: Mapped[str] = mapped_column(String(10))
+    text_content: Mapped[str | None] = mapped_column(Text)
+    background_style: Mapped[str | None] = mapped_column(String(64))
+    font_style: Mapped[str] = mapped_column(String(32), default="sans")
+    storage_key: Mapped[str | None] = mapped_column(String(255))
+    mime_type: Mapped[str | None] = mapped_column(String(100))
+    privacy_mode: Mapped[str] = mapped_column(String(20), default="contacts")
+    target_user_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
+
+
+class StoryView(Base):
+    __tablename__ = "story_views"
+    __table_args__ = (UniqueConstraint("story_id", "viewer_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    story_id: Mapped[str] = mapped_column(
+        ForeignKey("stories.id", ondelete="CASCADE"), index=True
+    )
+    viewer_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    viewed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)

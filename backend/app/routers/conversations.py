@@ -22,7 +22,13 @@ from app.schemas import (
     MemberRoleUpdate,
     TimerUpdate,
 )
-from app.services.chat import conversation_dict, member_or_403, message_dict, user_dict
+from app.services.chat import (
+    conversation_dict,
+    get_or_create_direct,
+    member_or_403,
+    message_dict,
+    user_dict,
+)
 from app.services.group_call_manager import group_calls
 from app.services.listing import list_for_user
 from app.services.message_state import TIMER_LABELS, conversation_users
@@ -61,19 +67,7 @@ def direct(
 ):
     if body.user_id == user.id or not db.get(User, body.user_id):
         raise HTTPException(400, "Invalid recipient")
-    key = ":".join(sorted((user.id, body.user_id)))
-    existing = db.scalar(select(Conversation).where(Conversation.direct_key == key))
-    if existing:
-        return conversation_dict(db, existing, user.id)
-    chat = Conversation(type="direct", created_by=user.id, direct_key=key)
-    db.add(chat)
-    db.flush()
-    db.add_all(
-        [
-            ConversationMember(conversation_id=chat.id, user_id=user.id, role="admin"),
-            ConversationMember(conversation_id=chat.id, user_id=body.user_id),
-        ]
-    )
+    chat = get_or_create_direct(db, user.id, body.user_id)
     db.commit()
     return conversation_dict(db, chat, user.id)
 

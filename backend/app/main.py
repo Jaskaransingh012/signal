@@ -26,7 +26,16 @@ from app.core.logging import configure_logs, request_id_context
 from app.core.message_schema import ensure_sqlite_message_schema
 from app.core.rate_limit import allowed, client_ip
 from app.models import User
-from app.routers import auth, calls, contacts, conversations, messages, ws
+from app.routers import (
+    auth,
+    calls,
+    contacts,
+    conversations,
+    keys,
+    messages,
+    stories,
+    ws,
+)
 from app.services.call_manager import recover_calls
 from app.services.expiration_worker import expiration_worker
 from app.services.storage_service import get_s3_storage
@@ -117,6 +126,7 @@ async def guard(request: Request, call_next):
         limit = (
             max(settings.max_file_size_mb * 1024 * 1024, MAX_VOICE_BYTES) + 1024 * 1024
             if request.url.path.endswith("/messages/media")
+            or request.url.path == "/api/stories"
             else 32768
         )
         if (
@@ -148,7 +158,7 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     expose_headers=["Retry-After", "X-Request-ID"],
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
 for router in (
@@ -157,6 +167,8 @@ for router in (
     contacts.router,
     conversations.router,
     messages.router,
+    keys.router,
+    stories.router,
     ws.router,
 ):
     app.include_router(router)

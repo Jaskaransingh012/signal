@@ -11,12 +11,14 @@ from app.core.config import BACKEND
 from app.core.database import Base, engine
 
 LEGACY_REVISION = "6fc64c11b828"
+NEW_TABLES = {"user_key_bundles", "one_time_pre_keys", "stories", "story_views"}
+NEW_MESSAGE_COLUMNS = {"is_encrypted", "encryption_metadata", "story_reply_preview"}
 
 
 def legacy_schema_matches(connection):
     inspector = inspect(connection)
-    if set(inspector.get_table_names()) - {"alembic_version"} != set(
-        Base.metadata.tables
+    if set(inspector.get_table_names()) - {"alembic_version"} != (
+        set(Base.metadata.tables) - NEW_TABLES
     ):
         return False
     if any(
@@ -26,6 +28,14 @@ def legacy_schema_matches(connection):
         return False
 
     def include_object(obj, name, type_, reflected, compare_to):
+        if type_ == "table" and name in NEW_TABLES:
+            return False
+        if (
+            type_ == "column"
+            and obj.table.name == "messages"
+            and name in NEW_MESSAGE_COLUMNS
+        ):
+            return False
         if type_ not in ("column", "index") or obj.table.name != "users":
             return True
         return name not in {"demo_phone_number", "ix_users_demo_phone_number"}

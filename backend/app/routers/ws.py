@@ -24,6 +24,7 @@ from app.schemas import MessageSend
 from app.services.call_manager import calls
 from app.services.chat import member_or_403, message_dict
 from app.services.group_call_manager import GroupCallError, group_calls
+from app.services.message_encryption import validated_envelope
 from app.services.message_state import (
     expired,
     stamp_message,
@@ -219,7 +220,12 @@ async def websocket_endpoint(socket: WebSocket):
                             },
                         )
                     continue
-                if len(raw.encode()) > 32768:
+                limit = (
+                    65536
+                    if kind == "message:send" and event.get("is_encrypted") is True
+                    else 32768
+                )
+                if len(raw.encode()) > limit:
                     raise ValueError("Invalid event")
                 chat_id = event.get("conversation_id", "")
                 if not isinstance(chat_id, str) or len(chat_id) != 36:
@@ -277,6 +283,10 @@ async def websocket_endpoint(socket: WebSocket):
                             conversation_id=chat_id,
                             sender_id=user_id,
                             content=body.content,
+                            is_encrypted=body.is_encrypted,
+                            encryption_metadata=validated_envelope(
+                                db, user_id, peer_ids, body.encryption_metadata
+                            ),
                             client_temp_id=body.client_temp_id,
                             reply_to_message_id=body.reply_to_message_id,
                             is_reply=body.reply_to_message_id is not None,

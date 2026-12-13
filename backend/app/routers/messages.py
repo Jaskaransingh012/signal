@@ -15,7 +15,6 @@ from app.core.rate_limit import SlidingWindow, get_limiter
 from app.core.security import get_current_user
 from app.models import (
     Conversation,
-    ConversationMember,
     Message,
     MessageAttachment,
     MessageAttachmentContent,
@@ -24,6 +23,7 @@ from app.models import (
     now,
 )
 from app.schemas import ReactionUpdate
+from app.schemas.encryption import EncryptionEnvelope, validate_ciphertext
 from app.services.chat import member_or_403, message_dict
 from app.services.media_service import (
     DatabaseAttachmentResponse,
@@ -33,6 +33,7 @@ from app.services.media_service import (
 )
 from app.services.media_service import target as media_target
 from app.services.media_service import waveform as media_waveform
+from app.services.message_encryption import validated_envelope
 from app.services.message_state import (
     conversation_users,
     expired,
@@ -138,6 +139,7 @@ async def upload_media(
     file: UploadFile = File(...),
     attachment_type: str = Form(...),
     content: str = Form(""),
+    encryption_metadata: str | None = Form(None),
     duration_ms: int | None = Form(None),
     waveform: str | None = Form(None),
     client_temp_id: str | None = Form(None),
@@ -149,8 +151,17 @@ async def upload_media(
     member_or_403(db, chat_id, user.id)
     limits.check(request, "media", 20, user.id)
     client_temp_id = (client_temp_id or "").strip() or None
+    envelope = None
+    if encryption_metadata is not None:
+        try:
+            envelope = EncryptionEnvelope.model_validate_json(encryption_metadata)
+            validate_ciphertext(content)
+        except ValueError:
+            raise HTTPException(400, "Invalid encrypted attachment envelope") from None
+        if waveform:
+            raise HTTPException(400, "Encrypted waveform must be in the envelope")
     if (
-        len(content) > 2000
+        (envelope is None and len(content) > 2000)
         or "\x00" in content
         or (client_temp_id and (len(client_temp_id) > 100 or "\x00" in client_temp_id))
     ):
@@ -175,7 +186,9 @@ async def upload_media(
                 raise HTTPException(404, "Message unavailable")
             return message_dict(db, existing)
     db.rollback()
-    staged_key, name, mime, size, attachment_type = await save(file, attachment_type)
+    staged_key, name, mime, size, attachment_type = await save(
+        file, attachment_type, encrypted=envelope is not None
+    )
     path = media_target(staged_key)
     storage = get_s3_storage() if settings.media_storage == "s3" else None
     key = staged_key
@@ -193,7 +206,11 @@ async def upload_media(
             member_or_403(db, chat_id, user.id)
             validate_reply(db, chat_id, reply_to_message_id)
             chat = db.get(Conversation, chat_id)
+        peers = conversation_users(db, chat_id)
+        metadata = validated_envelope(db, user.id, peers, envelope)
         message = Message(
+            is_encrypted=metadata is not None,
+            encryption_metadata=metadata,
             conversation_id=chat_id,
             sender_id=user.id,
             content=content.strip(),
@@ -220,13 +237,6 @@ async def upload_media(
             data = path.read_bytes()
             db.flush()
             db.add(MessageAttachmentContent(attachment_id=attachment.id, data=data))
-        peers = list(
-            db.scalars(
-                select(ConversationMember.user_id).where(
-                    ConversationMember.conversation_id == chat_id
-                )
-            )
-        )
         for peer in peers:
             if peer != user.id:
                 db.add(

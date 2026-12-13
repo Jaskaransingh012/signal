@@ -11,6 +11,8 @@ const directory = (process.env.CHAT_E2E_DIR ??= mkdtempSync(
 ));
 export default defineConfig({
   testDir: "./e2e",
+  // The test server and browser identities are shared by the seeded accounts.
+  workers: 1,
   timeout: 60000,
   use: { baseURL: origin, channel: process.env.CHROME_CHANNEL || undefined },
   webServer: [

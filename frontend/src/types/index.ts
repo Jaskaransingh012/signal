@@ -1,3 +1,4 @@
+import type { AttachmentSecret, Envelope } from "@/lib/crypto/e2ee";
 import type { ActiveGroupCallSummary } from "./calls";
 
 export type User = {
@@ -16,6 +17,12 @@ export type User = {
   nickname?: string | null;
   is_contact?: boolean;
 };
+export type StoryReplyPreview = {
+  story_id: string;
+  story_type: "text" | "image" | "video";
+  author_name: string;
+  snippet?: string;
+};
 export type Message = {
   id: string;
   conversation_id: string;
@@ -23,6 +30,9 @@ export type Message = {
   content: string;
   message_type: "text" | "system" | "image" | "file" | "voice" | "call";
   attachments: Attachment[];
+  is_encrypted?: boolean;
+  encryption_metadata?: Envelope | null;
+  story_reply_preview?: StoryReplyPreview | null;
   client_temp_id: string | null;
   created_at: string;
   status: "unconfirmed" | "sending" | "sent" | "delivered" | "read";
@@ -38,6 +48,8 @@ export type MessageReaction = {
   avatar_initials: string;
 };
 export type MessageQuote = {
+  is_encrypted?: boolean;
+  encryption_metadata?: Envelope | null;
   id: string | null;
   sender_id: string | null;
   sender_name: string | null;
@@ -69,6 +81,7 @@ export type Attachment = {
   size_bytes: number;
   duration_ms: number | null;
   waveform: number[] | null;
+  decryption?: AttachmentSecret;
 };
 
 export type GroupRole = "admin" | "member";

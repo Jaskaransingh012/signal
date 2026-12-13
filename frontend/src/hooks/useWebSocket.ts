@@ -2,6 +2,12 @@
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { expireCachedMessages } from "@/hooks/useMessageExpiration";
 import { api } from "@/lib/api";
+import { refreshContact } from "@/lib/crypto/e2ee";
+import {
+  forgetDecryptedMessages,
+  presentConversation,
+  presentMessage,
+} from "@/lib/crypto/messagePresentation";
 import { socketUrl } from "@/lib/env";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
@@ -146,6 +152,20 @@ export function useWebSocket(
           dispatchCall(payload as unknown as CallSignal);
           return;
         }
+        if (payload.type.startsWith("story:")) {
+          window.dispatchEvent(
+            new CustomEvent("signal-story-event", { detail: payload }),
+          );
+          return;
+        }
+        if (
+          payload.type === "keys:updated" &&
+          typeof payload.user_id === "string" &&
+          payload.user_id !== user.id
+        ) {
+          void refreshContact(user.id, payload.user_id).catch(() => {});
+          return;
+        }
         const data = payload as unknown as ChatEvent;
         const state = useChatStore.getState();
         if (data.type === "error") {
@@ -171,6 +191,7 @@ export function useWebSocket(
         if (data.type === "messages:expired") {
           const id = data.conversation_id;
           expireCachedMessages(id, data.message_ids);
+          forgetDecryptedMessages(data.message_ids);
           const before = useChatStore
             .getState()
             .conversations.find((chat) => chat.id === id);
@@ -234,14 +255,19 @@ export function useWebSocket(
           return;
         }
         if (data.type === "message:new") {
-          const msg = data.message;
+          const msg = await presentMessage(data.message, user.id);
+          if (disposed) return;
           if (state.groupChanges[msg.conversation_id]?.removed) return;
           state.addMessage(msg);
           if (!state.conversations.some((c) => c.id === msg.conversation_id)) {
             api
               .conversations()
-              .then((cs) => {
-                if (!disposed) state.setConversations(cs, state.groupChanges);
+              .then(async (cs) => {
+                const ready = await Promise.all(
+                  cs.map((chat) => presentConversation(chat, user.id)),
+                );
+                if (!disposed)
+                  state.setConversations(ready, state.groupChanges);
               })
               .catch(() => {
                 if (!disposed) state.setToast("Could not sync chats");

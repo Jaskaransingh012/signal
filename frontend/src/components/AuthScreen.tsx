@@ -482,7 +482,7 @@ export function AuthScreen() {
           </button>
         )}
         <p className="text-center text-xs leading-5 text-slate-500">
-          Messages are stored on the server without end-to-end encryption.
+          New messages sent with browser encryption are protected on your device. Stories are shared with the audience you select.
         </p>
       </form>
     </main>

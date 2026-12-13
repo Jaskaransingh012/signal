@@ -8,9 +8,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import UPLOAD_DIR
 from app.core.database import SessionLocal
-from app.models import Message, MessageAttachment, now
+from app.models import Message, MessageAttachment, Story, now
 from app.services.message_state import conversation_users
 from app.services.storage_service import get_s3_storage
+from app.services.stories import audience
 from app.services.ws_manager import manager
 
 logger = logging.getLogger(__name__)
@@ -71,10 +72,50 @@ async def expire_messages() -> int:
     return sum(map(len, notices.values()))
 
 
+async def expire_stories() -> int:
+    notices = []
+    with SessionLocal.begin() as db:
+        stories = db.scalars(
+            select(Story)
+            .where(Story.expires_at <= now())
+            .order_by(Story.expires_at, Story.id)
+            .limit(250)
+        ).all()
+        for story in stories:
+            if story.storage_key:
+                try:
+                    await get_s3_storage().delete_file(story.storage_key)
+                except (BotoCoreError, ClientError):
+                    logger.warning("Could not delete expired story media %s", story.id)
+                    continue
+            notices.append(
+                (
+                    list(audience(db, story) | {story.author_id}),
+                    story.id,
+                    story.author_id,
+                )
+            )
+            db.delete(story)
+    for recipients, story_id, author_id in notices:
+        await manager.broadcast(
+            recipients,
+            {
+                "type": "story:expired",
+                "story_id": story_id,
+                "author_id": author_id,
+            },
+        )
+    return len(notices)
+
+
 async def expiration_worker() -> None:
     while True:
         try:
             await expire_messages()
         except SQLAlchemyError:
             logger.exception("Could not sweep expired messages")
+        try:
+            await expire_stories()
+        except SQLAlchemyError:
+            logger.exception("Could not sweep expired stories")
         await asyncio.sleep(5)

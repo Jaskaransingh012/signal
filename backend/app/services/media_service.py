@@ -150,8 +150,10 @@ def s3_key(conversation_id: str, name: str) -> str:
     return f"attachments/{conversation_id}/{uuid4()}{extension}"
 
 
-async def save(upload: UploadFile, requested: str) -> tuple[str, str, str, int, str]:
-    if requested not in {"image", "file", "voice"}:
+async def save(
+    upload: UploadFile, requested: str, *, encrypted: bool = False, story: bool = False
+) -> tuple[str, str, str, int, str]:
+    if requested not in ({"image", "video"} if story else {"image", "file", "voice"}):
         raise HTTPException(400, "Invalid attachment type")
     name = filename(upload.filename)
     limit = (
@@ -162,7 +164,33 @@ async def save(upload: UploadFile, requested: str) -> tuple[str, str, str, int, 
     first = await upload.read(CHUNK)
     if not first:
         raise HTTPException(400, "Empty attachment")
-    actual_type, mime = classify(first, name, requested, upload.content_type)
+    if encrypted:
+        if len(first) < 17:
+            raise HTTPException(400, "Invalid encrypted attachment")
+        name, actual_type, mime = "attachment", requested, GENERIC_MIME
+        limit += 16  # AES-GCM authentication tag
+    elif story and requested == "video":
+        declared = (upload.content_type or "").split(";", 1)[0].strip().lower()
+        if first.startswith(b"\x1a\x45\xdf\xa3") and declared in {
+            "",
+            GENERIC_MIME,
+            "video/webm",
+        }:
+            mime = "video/webm"
+        elif first[4:8] == b"ftyp" and declared in {
+            "",
+            GENERIC_MIME,
+            "video/mp4",
+            "video/quicktime",
+        }:
+            mime = "video/quicktime" if first[8:12] == b"qt  " else "video/mp4"
+        else:
+            raise HTTPException(400, "Unsupported story video")
+        actual_type = "video"
+    else:
+        actual_type, mime = classify(first, name, requested, upload.content_type)
+        if story and actual_type != "image":
+            raise HTTPException(400, "Unsupported story image")
     key = str(uuid4())
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = target(key)

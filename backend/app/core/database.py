@@ -47,6 +47,19 @@ def initialize_sqlite_schema() -> None:
         config.attributes["connection"] = connection
         if "alembic_version" in tables:
             command.upgrade(config, "head")
+        elif "messages" in tables:
+            columns = {
+                item["name"] for item in inspect(connection).get_columns("messages")
+            }
+            for column, declaration in (
+                ("is_encrypted", "BOOLEAN DEFAULT 0 NOT NULL"),
+                ("encryption_metadata", "TEXT"),
+                ("story_reply_preview", "TEXT"),
+            ):
+                if column not in columns:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE messages ADD COLUMN {column} {declaration}"
+                    )
         Base.metadata.create_all(bind=connection)
         if not tables:
             command.stamp(config, "head")
