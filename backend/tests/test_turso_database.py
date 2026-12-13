@@ -1,12 +1,15 @@
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 
 from app.core import database
 from app.core.config import Settings
 from app.core.database import database_engine
+from app.models import ConversationMember, User
+from app.services.chat import get_or_create_direct
 
 
 @pytest.mark.parametrize("scheme", ["libsql://", "https://", "sqlite+libsql://"])
@@ -52,5 +55,29 @@ def test_libsql_driver_creates_schema_and_reopens_it(monkeypatch, tmp_path):
                 *database.Base.metadata.tables,
             }
             assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+    finally:
+        engine.dispose()
+
+
+def test_libsql_direct_chat_commits_with_both_members(tmp_path):
+    engine = database_engine(f"sqlite+libsql:///{tmp_path / 'direct.db'}")
+    try:
+        database.ensure_database_schema(engine)
+        with Session(engine, expire_on_commit=False) as db, db.begin():
+            alice = User(username="alice", display_name="Alice", password_hash="!", avatar_initials="A")
+            bob = User(username="bob", display_name="Bob", password_hash="!", avatar_initials="B")
+            db.add_all([alice, bob])
+            db.flush()
+            alice_id, bob_id = alice.id, bob.id
+        with Session(engine) as db, db.begin():
+            chat_id = get_or_create_direct(db, alice_id, bob_id).id
+        with Session(engine) as db, db.begin():
+            assert get_or_create_direct(db, bob_id, alice_id).id == chat_id
+            members = db.scalars(
+                select(ConversationMember).where(ConversationMember.conversation_id == chat_id)
+            ).all()
+            assert {member.user_id: member.role for member in members} == {
+                alice_id: "admin", bob_id: "member"
+            }
     finally:
         engine.dispose()

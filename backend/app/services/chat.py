@@ -1,8 +1,8 @@
 import json
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, insert, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -32,29 +32,25 @@ def member_or_403(
 
 def get_or_create_direct(db: Session, user_id: str, peer_id: str) -> Conversation:
     key = ":".join(sorted((user_id, peer_id)))
-    existing = db.scalar(select(Conversation).where(Conversation.direct_key == key))
-    if existing:
-        return existing
-    try:
-        with db.begin_nested():
-            chat = Conversation(type="direct", created_by=user_id, direct_key=key)
-            db.add(chat)
-            db.flush()
-            db.add_all(
-                [
-                    ConversationMember(
-                        conversation_id=chat.id, user_id=user_id, role="admin"
-                    ),
-                    ConversationMember(conversation_id=chat.id, user_id=peer_id),
-                ]
-            )
-            db.flush()
-        return chat
-    except IntegrityError:
-        existing = db.scalar(select(Conversation).where(Conversation.direct_key == key))
-        if existing is None:
-            raise
-        return existing
+    chat = db.scalar(
+        sqlite_insert(Conversation)
+        .values(type="direct", created_by=user_id, direct_key=key)
+        .on_conflict_do_nothing(index_elements=[Conversation.direct_key])
+        .returning(Conversation)
+    )
+    if chat is None:
+        return db.scalars(
+            select(Conversation).where(Conversation.direct_key == key)
+        ).one()
+    db.execute(
+        insert(ConversationMember).values(
+            [
+                {"conversation_id": chat.id, "user_id": user_id, "role": "admin"},
+                {"conversation_id": chat.id, "user_id": peer_id, "role": "member"},
+            ]
+        )
+    )
+    return chat
 
 
 def user_dict(user: User) -> dict:
