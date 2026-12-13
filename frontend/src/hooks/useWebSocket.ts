@@ -61,7 +61,9 @@ export function useWebSocket(
   const dispatchGroupCall = useEffectEvent(onGroupCall);
   const dispatchCall = useEffectEvent(onCall);
   const disconnectCall = useEffectEvent(onDisconnect);
-  const user = useAuthStore((s) => s.user);
+  const user = useAuthStore((s) =>
+    s.user?.requires_pin_setup ? null : s.user,
+  );
   const socket = useRef<WebSocket | null>(null);
   useEffect(() => {
     if (!user) return;

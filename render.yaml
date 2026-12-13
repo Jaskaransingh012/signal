@@ -22,6 +22,10 @@ services:
         value: production
       - key: DATABASE_URL
         value: sqlite:////var/data/signal.db
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
       - key: MEDIA_STORAGE
         value: s3
       - key: AWS_S3_BUCKET

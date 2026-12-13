@@ -15,6 +15,7 @@ from app.core.rate_limit import SlidingWindow, get_limiter
 from app.core.security import (
     decode,
     digest,
+    encode_pin,
     encode_secret,
     get_current_user,
     matches,
@@ -138,7 +139,14 @@ def demo_otp(
             challenges.challenge(
                 db, "demo-pin:" + returning.id, token, attempt_window=timedelta(hours=1)
             )
-            return {"requires_demo_pin": True, "demo_pin_challenge": token}
+            return {
+                "requires_demo_pin": True,
+                "demo_pin_challenge": token,
+                "is_new_user": False,
+                "has_pin": True,
+                "requires_pin_setup": False,
+                "requires_pin_verification": True,
+            }
         if local_demo_login(request):
             return challenges.finish_login(db, returning, request)
         if bundle is None:
@@ -157,6 +165,10 @@ def demo_otp(
             "requires_device_proof": True,
             "device_challenge": token,
             "user_id": returning.id,
+            "is_new_user": False,
+            "has_pin": returning.pin_hash is not None,
+            "requires_pin_setup": returning.pin_hash is None,
+            "requires_pin_verification": returning.pin_hash is not None,
         }
     existing = (
         select(User.id)
@@ -172,26 +184,45 @@ def demo_otp(
     if db.scalar(existing):
         raise duplicate
     if not body.display_name:
-        raise HTTPException(400, "Enter a display name to create your profile")
+        token = sign(body.phone_number, "demo-profile", 0)
+        challenges.challenge(db, "demo-profile:" + body.phone_number, token)
+        return {
+            "requires_profile": True,
+            "profile_token": token,
+            "is_new_user": True,
+            "has_pin": False,
+            "requires_pin_setup": True,
+            "requires_pin_verification": False,
+        }
+    return create_demo_profile(
+        db, body.phone_number, body.display_name, body.username, request
+    )
+
+
+def create_demo_profile(db, phone, name, username, request):
+    if db.scalar(
+        select(User.id).where(
+            or_(User.demo_phone_number == phone, User.phone_number == phone)
+        )
+    ):
+        raise HTTPException(409, "This phone number already has an account.")
     user = User(
-        username="demo_" + token_hex(12),
+        username=username or "demo_" + token_hex(12),
         auth_kind="demo",
-        demo_phone_number=body.phone_number,
+        demo_phone_number=phone,
         password_hash="!",
-        display_name=body.display_name,
-        avatar_initials="".join(part[0] for part in body.display_name.split())[
-            :2
-        ].upper()[:4],
+        display_name=name,
+        avatar_initials="".join(part[0] for part in name.split())[:2].upper()[:4],
     )
     db.add(user)
     try:
         db.flush()
     except IntegrityError:
         db.rollback()
-        if db.scalar(existing):
-            raise duplicate from None
-        raise
-    return sessions.issue(db, user, request)
+        raise HTTPException(
+            409, "The phone number or username is already in use."
+        ) from None
+    return sessions.issue(db, user, request, is_new_user=True)
 
 
 @router.post("/demo-device")
@@ -354,6 +385,17 @@ def verify_otp(
 
 @router.post("/complete-profile")
 def complete(body: ProfileComplete, request: Request, db: Session = Depends(get_db)):
+    if settings.otp_provider == "demo":
+        try:
+            demo = decode(body.profile_token, "demo-profile")
+        except HTTPException:
+            demo = None
+        if demo:
+            phone = demo["sub"]
+            challenges.consume(db, "demo-profile:" + phone, body.profile_token)
+            return create_demo_profile(
+                db, phone, body.display_name, body.username, request
+            )
     identifier = decode(body.profile_token, "profile")["sub"]
     challenges.consume(db, "profile:" + identifier, body.profile_token)
     if challenges.lookup(db, identifier):
@@ -438,7 +480,9 @@ def change_pin(db, user, request, limits, current_pin, new_pin):
             400,
             "Choose a private six-digit PIN different from the demo code or common sequences.",
         )
-    user.pin_hash = encode_secret(new_pin) if new_pin else None
+    if not new_pin and user.auth_kind in {"demo", "otp"}:
+        raise HTTPException(400, "Replace your Signal PIN instead of removing it.")
+    user.pin_hash = encode_pin(new_pin) if new_pin else None
     db.commit()
     return sessions.private_user(user)
 
@@ -451,7 +495,8 @@ def set_pin(
     db: Session = Depends(get_db),
     limits: SlidingWindow = Depends(get_limiter),
 ):
-    return change_pin(db, user, request, limits, body.current_pin, body.pin)
+    updated = change_pin(db, user, request, limits, body.current_pin, body.pin)
+    return {**updated, "user": updated}
 
 
 @router.delete("/pin")

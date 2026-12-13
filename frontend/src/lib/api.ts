@@ -247,16 +247,19 @@ export const api = {
     profile_token: string,
     display_name: string,
     avatar_color: string,
-    pin?: string,
+    username: string,
   ) =>
     publicRequest<Tokens>("complete-profile", {
       profile_token,
       display_name,
       avatar_color,
-      pin,
+      username,
     }),
   setPin: (pin: string, current_pin?: string) =>
-    request<User>("/api/auth/pin", post({ pin, current_pin })),
+    request<{ has_pin: boolean; user: User }>(
+      "/api/auth/pin",
+      post({ pin, current_pin }),
+    ).then(({ user }) => user),
   removePin: (current_pin: string) =>
     request<User>("/api/auth/pin", {
       ...post({ current_pin }),

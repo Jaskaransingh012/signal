@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
@@ -274,11 +273,8 @@ async def add_member(
             if other.id != user.id
         ]
         if rows:
-            insert = (
-                sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-            )
             db.execute(
-                insert(Contact)
+                sqlite_insert(Contact)
                 .values(rows)
                 .on_conflict_do_nothing(
                     index_elements=[Contact.owner_id, Contact.contact_user_id]

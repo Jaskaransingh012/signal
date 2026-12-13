@@ -159,6 +159,7 @@ class DemoPhone(BaseModel):
 
 
 class DemoOTP(DemoPhone):
+    username: str | None = Field(default=None, pattern=r"^[a-z0-9_]{3,32}$")
     display_name: Name | None = None
     use_pin: bool = False
     code: str = Field(pattern=r"^[0-9]{6}$")
@@ -179,6 +180,7 @@ class DemoPINProof(BaseModel):
 
 
 class ProfileComplete(BaseModel):
+    username: str | None = Field(default=None, pattern=r"^[a-z0-9_]{3,32}$")
     profile_token: str = Field(max_length=2048)
     display_name: Name
     avatar_color: Color = "#2C6BED"

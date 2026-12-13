@@ -45,7 +45,8 @@ export const useAuthStore = create<State>((set, get) => ({
       access: result.access_token,
       session: id,
     });
-    if (location.pathname === "/login") history.replaceState(null, "", "/");
+    if (location.pathname === "/login" && !result.user.requires_pin_setup)
+      history.replaceState(null, "", "/");
   },
   clear: (expired = false) => {
     const current = get().session;

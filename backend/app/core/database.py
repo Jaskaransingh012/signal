@@ -5,28 +5,36 @@ from alembic.config import Config
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import BACKEND, DATABASE_URL
+from app.core.config import BACKEND, DATABASE_URL, settings
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    hide_parameters=True,
-    connect_args={"check_same_thread": False}
-    if DATABASE_URL.startswith("sqlite")
-    else {},
-)
-if DATABASE_URL.startswith("sqlite"):
+
+def database_engine(url: str, token: str | None = None):
+    remote = token is not None
+    engine = create_engine(
+        url,
+        pool_pre_ping=True,
+        hide_parameters=True,
+        connect_args={"auth_token": token, "check_same_thread": False}
+        if remote
+        else {"check_same_thread": False},
+    )
 
     @event.listens_for(engine, "connect")
     def configure_sqlite(connection, _record):
         cursor = connection.cursor()
         try:
-            cursor.execute("PRAGMA busy_timeout=5000")
-            cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA synchronous=NORMAL")
+            if not remote:
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
         finally:
             cursor.close()
+
+    return engine
+
+
+engine = database_engine(DATABASE_URL, settings.turso_auth_token)
 
 
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
@@ -37,8 +45,6 @@ class Base(DeclarativeBase):
 
 
 def initialize_sqlite_schema() -> None:
-    if engine.dialect.name != "sqlite":
-        return
     with engine.begin() as connection:
         # Serialize schema initialization across concurrent startup processes.
         connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -47,6 +53,8 @@ def initialize_sqlite_schema() -> None:
         config.attributes["connection"] = connection
         if "alembic_version" in tables:
             command.upgrade(config, "head")
+        elif tables and engine.dialect.driver == "libsql":
+            raise RuntimeError("Cloud database has an unversioned schema")
         elif "messages" in tables:
             columns = {
                 item["name"] for item in inspect(connection).get_columns("messages")

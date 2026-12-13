@@ -29,12 +29,36 @@ def csv(name: str, default: str = "") -> tuple[str, ...]:
     )
 
 
+def turso_engine_url(value: str) -> str:
+    candidate = value if "://" in value else "libsql://" + value
+    try:
+        url = urlsplit(candidate)
+        valid = (
+            url.scheme in {"libsql", "https", "sqlite+libsql"}
+            and url.hostname
+            and not url.username
+            and not url.password
+            and url.port is None
+            and not url.query
+            and not url.fragment
+            and not url.path.strip("/")
+            and re.fullmatch(r"[a-zA-Z0-9.-]+", url.hostname)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise RuntimeError("TURSO_DATABASE_URL must contain a libSQL host")
+    return f"sqlite+libsql://{url.hostname}?secure=true"
+
+
 @dataclass(frozen=True, repr=False)
 class Settings:
     app_env: str
     secret_key: str
     allowed_origins: tuple[str, ...]
     database_url: str
+    turso_database_url: str | None
+    turso_auth_token: str | None
     upload_dir: Path
     media_storage: str
     max_file_size_mb: int
@@ -97,30 +121,37 @@ class Settings:
                 raise RuntimeError(
                     "ALLOWED_ORIGINS requires explicit HTTPS origins in production"
                 )
-        database = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
-        if database.startswith(("postgres://", "postgresql://")):
-            database = "postgresql+psycopg://" + database.split("://", 1)[1]
-        try:
-            parsed = make_url(database)
-        except ArgumentError:
-            raise RuntimeError("Invalid DATABASE_URL") from None
-        on_vercel = os.getenv("VERCEL") == "1"
-        if production and on_vercel and parsed.drivername == "sqlite":
-            raise RuntimeError(
-                "Vercel production requires a persistent external database"
-            )
-        if parsed.drivername not in {"sqlite", "postgresql+psycopg"} or (
-            production
-            and parsed.drivername == "sqlite"
-            and (
-                not parsed.database
-                or parsed.database == ":memory:"
-                or parsed.query.get("mode") == "memory"
-            )
+        explicit_database = os.getenv("DATABASE_URL", "").strip()
+        turso = os.getenv("TURSO_DATABASE_URL", "").strip() or None
+        if not turso and explicit_database.startswith(
+            ("libsql://", "sqlite+libsql://", "https://")
         ):
-            raise RuntimeError(
-                "DATABASE_URL must use persistent SQLite or PostgreSQL with psycopg"
-            )
+            turso = explicit_database
+        auth_token = os.getenv("TURSO_AUTH_TOKEN", "").strip() or None
+        on_vercel = os.getenv("VERCEL") == "1"
+        if turso:
+            if not auth_token:
+                raise RuntimeError("TURSO_AUTH_TOKEN is required for Turso Cloud")
+            database = turso_engine_url(turso)
+        else:
+            if production and (on_vercel or not explicit_database):
+                raise RuntimeError(
+                    "Configure Turso Cloud or an explicit persistent SQLite database"
+                )
+            database = explicit_database or DEFAULT_DATABASE_URL
+            try:
+                parsed = make_url(database)
+            except ArgumentError:
+                raise RuntimeError("Invalid DATABASE_URL") from None
+            if parsed.drivername != "sqlite" or (
+                production
+                and (
+                    not parsed.database
+                    or parsed.database == ":memory:"
+                    or parsed.query.get("mode") == "memory"
+                )
+            ):
+                raise RuntimeError("DATABASE_URL must use SQLite or Turso Cloud")
         media_storage = os.getenv("MEDIA_STORAGE", "filesystem")
         if media_storage not in {"filesystem", "database", "s3"}:
             raise RuntimeError("MEDIA_STORAGE must be filesystem, database or s3")
@@ -217,6 +248,8 @@ class Settings:
             key,
             origins,
             database,
+            turso,
+            auth_token,
             Path(upload).resolve(),
             media_storage,
             max_file_size_mb,

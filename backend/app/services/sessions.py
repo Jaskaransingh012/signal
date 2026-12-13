@@ -7,7 +7,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.core.rate_limit import client_ip
-from app.core.security import active_session, digest, sign, unauthorized
+from app.core.security import active_session, digest, needs_pin, sign, unauthorized
 from app.models import RefreshSession, User, WebSocketTicket, now, uid
 from app.services.chat import user_dict
 from app.services.presence import presence
@@ -17,13 +17,16 @@ from app.services.ws_manager import manager
 def private_user(user: User):
     return {
         **user_dict(user),
-        "pin_enabled": bool(user.pin_hash),
+        "pin_enabled": user.pin_hash is not None,
+        "has_pin": user.pin_hash is not None,
+        "requires_pin_setup": needs_pin(user),
+        "can_remove_pin": user.auth_kind not in {"demo", "otp"},
         "demo_phone_number": user.demo_phone_number,
     }
 
 
 def lock_user(db: Session, user_id: str):
-    # Serialize refresh, replay and logout for the account on both PostgreSQL and SQLite.
+    # Serialize refresh, replay and logout for the account.
     db.execute(
         update(User).where(User.id == user_id).values(token_version=User.token_version)
     )
@@ -31,7 +34,12 @@ def lock_user(db: Session, user_id: str):
 
 
 def issue(
-    db: Session, user: User, request: Request, previous: RefreshSession | None = None
+    db: Session,
+    user: User,
+    request: Request,
+    previous: RefreshSession | None = None,
+    *,
+    is_new_user: bool = False,
 ):
     raw = secrets.token_urlsafe(48)
     family = previous.token_family_id if previous else uid()
@@ -57,6 +65,10 @@ def issue(
         "token_type": "bearer",
         "expires_in": 900,
         "user": private_user(user),
+        "is_new_user": is_new_user,
+        "has_pin": user.pin_hash is not None,
+        "requires_pin_setup": needs_pin(user),
+        "requires_pin_verification": False,
     }
 
 

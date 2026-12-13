@@ -129,6 +129,7 @@ export function AuthScreen() {
     [code, setCode] = useState(""),
     [pin, setPin] = useState(""),
     [name, setName] = useState(""),
+    [username, setUsername] = useState(""),
     [color, setColor] = useState(colors[0]),
     [token, setToken] = useState(""),
     [error, setError] = useState(""),
@@ -136,7 +137,6 @@ export function AuthScreen() {
     [deadline, setDeadline] = useState(0),
     [clock, setClock] = useState(0),
     [expired, setExpired] = useState(false);
-  const [demoProfile, setDemoProfile] = useState(true);
   const [demoPinAvailable, setDemoPinAvailable] = useState(false);
   const [useDemoPin, setUseDemoPin] = useState(false);
   const [phoneMode, setPhoneMode] = useState<
@@ -189,7 +189,6 @@ export function AuthScreen() {
   }
   async function sendDemo() {
     const result = await api.requestDemoOtp(demoPhone);
-    setDemoProfile(result.requires_profile);
     setDemoPinAvailable(!!result.pin_available);
     setUseDemoPin(!!result.pin_available);
     change("demo");
@@ -217,7 +216,7 @@ export function AuthScreen() {
         case "demo": {
           const result = await api.demoOtp(
             demoPhone,
-            demoProfile ? name.trim() : undefined,
+            undefined,
             code,
             useDemoPin,
           );
@@ -240,7 +239,12 @@ export function AuthScreen() {
           return finish(await api.verifyDemoPIN(token, pin));
         case "profile":
           return finish(
-            await api.complete(token, name.trim(), color, pin || undefined),
+            await api.complete(
+              token,
+              name.trim(),
+              color,
+              username.trim().toLowerCase(),
+            ),
           );
         default:
           return finish(await api.password(step === "register", form));
@@ -251,11 +255,11 @@ export function AuthScreen() {
     busy ||
     ((step === "identifier" || phoneStep) && !valid) ||
     (step === "code" && (!remaining || !/^\d{6}$/.test(code))) ||
-    (step === "demo" &&
-      ((demoProfile && !name.trim()) || !/^\d{6}$/.test(code))) ||
-    (step === "profile" && !name.trim()) ||
+    (step === "demo" && !/^\d{6}$/.test(code)) ||
+    (step === "profile" &&
+      (!name.trim() || !/^[a-z0-9_]{3,32}$/.test(username))) ||
     (step === "demo-pin" && pin.length !== 6) ||
-    ((step === "pin" || (step === "profile" && pin !== "")) && pin.length < 4);
+    (step === "pin" && pin.length < 4);
   return (
     <main className="grid min-h-screen place-items-center bg-[#f3f6fc] p-4 text-slate-900">
       {expired && (
@@ -377,18 +381,35 @@ export function AuthScreen() {
             </div>
           </>
         )}
-        {(step === "profile" || (step === "demo" && demoProfile)) && (
-          <label className="block text-sm">
-            Display name
-            <input
-              autoFocus={step === "profile"}
-              required
-              value={name}
-              maxLength={60}
-              onChange={(e) => setName(e.target.value)}
-              className={input}
-            />
-          </label>
+        {step === "profile" && (
+          <>
+            <label className="block text-sm">
+              Display name
+              <input
+                autoFocus
+                required
+                value={name}
+                maxLength={60}
+                onChange={(e) => setName(e.target.value)}
+                className={input}
+              />
+            </label>
+            <label className="block text-sm">
+              Username
+              <input
+                required
+                autoComplete="username"
+                pattern="[a-z0-9_]{3,32}"
+                minLength={3}
+                maxLength={32}
+                value={username}
+                onChange={(event) =>
+                  setUsername(event.target.value.toLowerCase())
+                }
+                className={input}
+              />
+            </label>
+          </>
         )}
         {step === "demo" && (
           <>
@@ -434,14 +455,12 @@ export function AuthScreen() {
             </div>
           </fieldset>
         )}
-        {(step === "profile" || step === "pin" || step === "demo-pin") && (
+        {(step === "pin" || step === "demo-pin") && (
           <label className="block text-sm">
-            {step === "profile"
-              ? "Registration Lock PIN (optional)"
-              : "Signal PIN"}
+            Signal PIN
             <input
               type="password"
-              autoFocus={step !== "profile"}
+              autoFocus
               autoComplete="off"
               inputMode="numeric"
               pattern={step === "demo-pin" ? "[0-9]{6}" : "[0-9]{4,6}"}

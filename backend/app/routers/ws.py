@@ -12,12 +12,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import ALLOWED_ORIGINS, MAX_GROUP_CALL_PARTICIPANTS, PRODUCTION
 from app.core.database import SessionLocal
 from app.core.rate_limit import allowed, client_ip
-from app.core.security import active_session
+from app.core.security import active_session, needs_pin
 from app.models import (
     Conversation,
     ConversationMember,
     Message,
     MessageReceipt,
+    User,
     now,
 )
 from app.schemas import MessageSend
@@ -94,7 +95,12 @@ async def websocket_endpoint(socket: WebSocket):
     try:
         # A revocation could have committed during the awaited handshake.
         with SessionLocal() as db:
-            valid = active_session(db, key, user_id)
+            account = db.get(User, user_id)
+            valid = (
+                active_session(db, key, user_id)
+                if account and not needs_pin(account)
+                else None
+            )
         if not valid:
             await socket.close(code=4401)
             return
@@ -108,7 +114,12 @@ async def websocket_endpoint(socket: WebSocket):
             if frame and frame["type"] == "websocket.disconnect":
                 break
             with SessionLocal() as db:
-                valid = active_session(db, key, user_id)
+                account = db.get(User, user_id)
+                valid = (
+                    active_session(db, key, user_id)
+                    if account and not needs_pin(account)
+                    else None
+                )
             if not valid:
                 await socket.close(code=4401)
                 break

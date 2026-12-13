@@ -52,6 +52,13 @@ def main():
             json={"identifier": identifier, "code": code, "display_name": "Phone user"},
         )
         assert response.status_code == 200 and "access_token" in response.json()
+        pending = response.json()
+        assert pending["requires_pin_setup"]
+        assert client.post(
+            "/api/auth/pin",
+            headers={"Authorization": "Bearer " + pending["access_token"]},
+            json={"pin": "9518"},
+        ).json()["has_pin"]
         users = []
         for name in ("alice", "bob"):
             client.cookies.clear()

@@ -171,6 +171,7 @@ export function SettingsModal({
                 role="switch"
                 aria-label="Registration Lock"
                 aria-checked={!!user.pin_enabled}
+                disabled={!!user.has_pin && !user.can_remove_pin}
                 onClick={() => {
                   reset();
                   setEdit(user.pin_enabled ? "remove" : "set");
@@ -190,7 +191,7 @@ export function SettingsModal({
                 <button onClick={() => setEdit("set")}>
                   {user.pin_enabled ? "Change PIN" : "Set PIN"}
                 </button>
-                {user.pin_enabled && (
+                {user.pin_enabled && user.can_remove_pin && (
                   <button
                     className="text-red-700"
                     onClick={() => setEdit("remove")}

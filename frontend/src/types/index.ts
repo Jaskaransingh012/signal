@@ -3,6 +3,9 @@ import type { ActiveGroupCallSummary } from "./calls";
 
 export type User = {
   pin_enabled?: boolean;
+  has_pin?: boolean;
+  requires_pin_setup?: boolean;
+  can_remove_pin?: boolean;
   id: string;
   username: string;
   display_name: string;

@@ -297,8 +297,15 @@ test("new user profile, PIN login, sessions and global logout", async ({
   await page.goto("/");
   await enterDeliveredCode(page, "test-person@example.test");
   await page.getByLabel("Display name").fill("Test Person");
-  await page.getByLabel(/Registration Lock PIN/).fill("4938");
+  await page.getByLabel("Username").fill("test_person");
   await page.getByText("Finish setup").click();
+  await expect(
+    page.getByRole("heading", { name: "Create your Signal PIN" }),
+  ).toBeVisible();
+  await page.reload();
+  await page.getByLabel("Signal PIN", { exact: true }).fill("4938");
+  await page.getByLabel("Confirm PIN").fill("4938");
+  await page.getByRole("button", { name: "Create PIN", exact: true }).click();
   await page.getByTitle("Settings").click();
   await page.getByText("Log out", { exact: true }).click();
   await enterDeliveredCode(page, "test-person@example.test");
@@ -306,10 +313,8 @@ test("new user profile, PIN login, sessions and global logout", async ({
   await page.getByText("Verify PIN").click();
   await page.getByTitle("Settings").click();
   await page.getByText("Privacy").click();
-  await page.getByText("Remove PIN").click();
-  await page.getByLabel("Current PIN").fill("4938");
-  await page.getByText("Confirm removal").click();
-  await expect(page.getByText("Registration Lock is off.")).toBeVisible();
+  await expect(page.getByText("Remove PIN")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Change PIN" })).toBeVisible();
   await page.getByText("Active Sessions").click();
   await expect(page.getByText("This device")).toBeVisible();
   await page.getByText("Sign out of all devices").click();

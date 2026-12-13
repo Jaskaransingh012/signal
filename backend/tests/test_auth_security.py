@@ -77,6 +77,12 @@ def test_demo_otp_creates_fresh_profiles_without_verified_identities(
             assert user.demo_phone_number == number
             assert client.get(ROOT + "me", headers=bearer(session)).status_code == 200
     headers = bearer(sessions[0])
+    assert sessions[0]["requires_pin_setup"]
+    assert client.get("/api/contacts", headers=headers).status_code == 403
+    assert (
+        client.post(ROOT + "pin", headers=headers, json={"pin": "380574"}).status_code
+        == 200
+    )
     for query in ("+1 (202) 555-0118", "Demo Visitor"):
         hits = client.get(
             "/api/users/search", params={"q": query}, headers=headers
@@ -85,12 +91,13 @@ def test_demo_otp_creates_fresh_profiles_without_verified_identities(
         assert hits[0]["demo_phone_number"] == second_number
         assert hits[0]["phone_number"] is None
     monkeypatch.setattr(auth_router, "local_demo_login", lambda request: True)
-    assert begin(signup["phone_number"]).json() == {"requires_profile": False}
+    assert begin(second_number).json() == {"requires_profile": False}
     returning = client.post(
-        path, json={"phone_number": signup["phone_number"], "code": "123456"}
+        path, json={"phone_number": second_number, "code": "123456"}
     )
     assert returning.status_code == 200
-    assert returning.json()["user"]["id"] == sessions[0]["user"]["id"]
+    assert returning.json()["user"]["id"] == sessions[1]["user"]["id"]
+    assert returning.json()["requires_pin_setup"]
 
 
 def test_demo_device_sign_in_reopens_expired_account(client, monkeypatch):
@@ -125,6 +132,12 @@ def test_demo_device_sign_in_reopens_expired_account(client, monkeypatch):
         )
         return encode(first.to_bytes(32, "big") + second.to_bytes(32, "big"))
 
+    assert (
+        client.post(
+            ROOT + "pin", headers=bearer(created), json={"pin": "428679"}
+        ).status_code
+        == 200
+    )
     identity = ec.generate_private_key(ec.SECP256R1())
     prekey = ec.generate_private_key(ec.SECP256R1())
     response = client.put(
@@ -138,12 +151,6 @@ def test_demo_device_sign_in_reopens_expired_account(client, monkeypatch):
         },
     )
     assert response.status_code == 200, response.text
-    assert (
-        client.post(
-            ROOT + "pin", headers=bearer(created), json={"pin": "428679"}
-        ).status_code
-        == 200
-    )
     with SessionLocal.begin() as db:
         db.execute(
             update(RefreshSession)
@@ -435,6 +442,54 @@ def test_profile_scoped_single_use(client):
     assert verify(client, identifier).json()["requires_pin"]
 
 
+def test_verified_mobile_registration_requires_pin_and_can_sign_in_on_second_device(
+    client,
+):
+    identifier = "+14155550124"
+    assert request_code(client, identifier).status_code == 200
+    pending = verify(client, identifier, display_name="Onboarding").json()
+    assert pending["is_new_user"] and pending["requires_pin_setup"]
+    assert not pending["has_pin"] and not pending["requires_pin_verification"]
+    headers = bearer(pending)
+    assert not me(client, pending).json()["has_pin"]
+    assert client.get("/api/conversations", headers=headers).status_code == 403
+    assert client.post(ROOT + "ws-ticket", headers=headers).status_code == 403
+
+    # The same verified number can return during incomplete onboarding.
+    assert request_code(client, identifier).status_code == 200
+    legacy = verify(client, identifier).json()
+    assert not legacy["is_new_user"] and legacy["requires_pin_setup"]
+    assert legacy["user"]["id"] == pending["user"]["id"]
+    pin_result = client.post(ROOT + "pin", headers=bearer(legacy), json={"pin": "7391"})
+    assert pin_result.status_code == 200
+    assert pin_result.json()["has_pin"] and pin_result.json()["user"]["has_pin"]
+    assert me(client, legacy).json()["has_pin"]
+    assert (
+        client.request(
+            "DELETE", ROOT + "pin", headers=headers, json={"current_pin": "7391"}
+        ).status_code
+        == 400
+    )
+
+    assert request_code(client, identifier).status_code == 200
+    challenge = verify(client, identifier).json()
+    assert challenge["has_pin"] and challenge["requires_pin_verification"]
+    assert "access_token" not in challenge
+    second = client.post(
+        ROOT + "verify-pin",
+        headers={"User-Agent": "Device-2"},
+        json={"pin_challenge_token": challenge["pin_challenge_token"], "pin": "7391"},
+    )
+    assert second.status_code == 200
+    result = second.json()
+    assert result["has_pin"] and result["user"]["id"] == pending["user"]["id"]
+    devices = client.get(ROOT + "sessions", headers=bearer(result)).json()
+    assert len(devices) >= 2
+    assert any(
+        device["user_agent"] == "Device-2" and device["current"] for device in devices
+    )
+
+
 def test_otp_cannot_open_password_accounts(client):
     data = {
         "username": "legacy",
@@ -597,7 +652,7 @@ def test_pin_scope_lock_change_and_remove(client):
     with SessionLocal() as db:
         assert db.scalar(
             select(User.pin_hash).where(User.username == "alice")
-        ).startswith("$argon2id$")
+        ).startswith("$2b$")
     challenge = login(client)
     assert challenge["requires_pin"] and "access_token" not in challenge
     token = challenge["pin_challenge_token"]

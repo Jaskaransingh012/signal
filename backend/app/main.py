@@ -44,7 +44,7 @@ from app.services.storage_service import get_s3_storage
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     configure_logs()
-    if not PRODUCTION:
+    if not PRODUCTION and engine.dialect.driver == "pysqlite":
         await run_in_threadpool(ensure_sqlite_call_schema, engine)
         await run_in_threadpool(ensure_sqlite_message_schema, engine)
     await run_in_threadpool(initialize_sqlite_schema)

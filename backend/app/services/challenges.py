@@ -5,11 +5,10 @@ from math import ceil
 
 from fastapi import HTTPException
 from sqlalchemy import delete, or_, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.core.security import encode_secret, matches, proof, sign
+from app.core.security import encode_pin, matches, proof, sign
 from app.models import OTPChallenge, User, now, uid
 from app.services.otp_delivery import OTPDeliveryService, send_code
 from app.services.sessions import issue
@@ -28,7 +27,6 @@ def challenge(
         "attempts": 0,
         "consumed": False,
     }
-    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
     db.execute(delete(OTPChallenge).where(OTPChallenge.expires_at <= now()))
     renewed = (
         {
@@ -40,7 +38,7 @@ def challenge(
         else data
     )
     db.execute(
-        insert(OTPChallenge)
+        sqlite_insert(OTPChallenge)
         .values(**data)
         .on_conflict_do_update(index_elements=["identifier"], set_=renewed)
     )
@@ -165,7 +163,14 @@ def finish_login(db, user, request):
     if user.pin_hash:
         token = sign(user.id, "pin", user.token_version)
         challenge(db, "pin:" + user.id, token)
-        return {"requires_pin": True, "pin_challenge_token": token}
+        return {
+            "requires_pin": True,
+            "pin_challenge_token": token,
+            "is_new_user": False,
+            "has_pin": True,
+            "requires_pin_setup": False,
+            "requires_pin_verification": True,
+        }
     return issue(db, user, request)
 
 
@@ -173,11 +178,18 @@ def create_user(db, identifier, body, request):
     if not body.display_name:
         token = sign(identifier, "profile", 0)
         challenge(db, "profile:" + identifier, token)
-        return {"requires_profile": True, "profile_token": token}
+        return {
+            "requires_profile": True,
+            "profile_token": token,
+            "is_new_user": True,
+            "has_pin": False,
+            "requires_pin_setup": True,
+            "requires_pin_verification": False,
+        }
     phone = identifier.startswith("+")
     name = body.display_name
     user = User(
-        username="user_" + secrets.token_hex(6),
+        username=getattr(body, "username", None) or "user_" + secrets.token_hex(6),
         phone_number=identifier if phone else None,
         verified_email=None if phone else identifier,
         password_hash="!",
@@ -185,8 +197,8 @@ def create_user(db, identifier, body, request):
         display_name=name,
         avatar_color=body.avatar_color,
         avatar_initials="".join(part[0] for part in name.split())[:2].upper()[:4],
-        pin_hash=encode_secret(body.pin) if body.pin else None,
+        pin_hash=encode_pin(body.pin) if body.pin else None,
     )
     db.add(user)
     db.flush()
-    return issue(db, user, request)
+    return issue(db, user, request, is_new_user=True)

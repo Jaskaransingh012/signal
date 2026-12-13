@@ -27,6 +27,7 @@ import { GroupRemoteAudio } from "@/components/calls/GroupRemoteAudio";
 import { CallsHistoryPanel } from "@/components/calls/CallsHistoryPanel";
 import type { CallType } from "@/types/calls";
 import type { Conversation, Message } from "@/types";
+import { CreatePINScreen } from "@/components/CreatePINScreen";
 import { AuthScreen } from "@/components/AuthScreen";
 import { NavRail, type NavTab } from "@/components/NavRail";
 import { StoriesPanel } from "@/components/stories/StoriesPanel";
@@ -44,7 +45,8 @@ import { ToastContainer } from "@/components/ToastContainer";
 import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 export default function Home() {
-  const user = useAuthStore((s) => s.user),
+  const account = useAuthStore((s) => s.user);
+  const user = account?.requires_pin_setup ? null : account,
     setUser = useAuthStore((s) => s.setUser),
     chats = useChatStore((s) => s.conversations),
     activeId = useChatStore((s) => s.activeId),
@@ -423,6 +425,8 @@ export default function Home() {
         <div className="h-12 w-12 animate-pulse rounded-full bg-[#2C6BED]" />
       </div>
     );
+  if (account?.requires_pin_setup && !account.has_pin)
+    return <CreatePINScreen user={account} />;
   if (!user) return <AuthScreen />;
   return (
     <main className="flex h-screen min-w-[720px] overflow-hidden text-[#1b1b1b]">

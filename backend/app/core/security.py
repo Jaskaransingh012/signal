@@ -4,6 +4,7 @@ import secrets
 from datetime import timedelta
 from threading import BoundedSemaphore
 
+import bcrypt
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -27,11 +28,22 @@ def encode_secret(value: str) -> str:
         return hasher.hash(value)
 
 
+def encode_pin(value: str) -> str:
+    with slots:
+        return bcrypt.hashpw(value.encode("ascii"), bcrypt.gensalt()).decode("ascii")
+
+
+def needs_pin(user: User) -> bool:
+    return user.auth_kind in {"demo", "otp"} and user.pin_hash is None
+
+
 def matches(encoded: str | None, value: str) -> bool:
     with slots:
         try:
+            if encoded and encoded.startswith(("$2a$", "$2b$", "$2y$")):
+                return bcrypt.checkpw(value.encode("utf-8"), encoded.encode("ascii"))
             return hasher.verify(encoded or dummy_hash, value) and bool(encoded)
-        except VerifyMismatchError:
+        except (VerifyMismatchError, ValueError):
             return False
 
 
@@ -123,5 +135,22 @@ def get_current_user(
         or not active_session(db, family, user.id)
     ):
         raise unauthorized()
+    setup_paths = {
+        ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/pin"),
+        ("POST", "/api/auth/logout"),
+        ("POST", "/api/auth/logout-all"),
+    }
+    if (
+        needs_pin(user)
+        and (request.method, request.url.path.rstrip("/")) not in setup_paths
+    ):
+        raise HTTPException(
+            403,
+            {
+                "code": "PIN_SETUP_REQUIRED",
+                "message": "Create your Signal PIN to continue",
+            },
+        )
     request.state.family = family
     return user
