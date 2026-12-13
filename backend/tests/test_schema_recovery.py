@@ -71,3 +71,25 @@ def test_health_reports_dropped_table_and_recovery(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["missing_tables"] == []
+
+
+def test_completes_empty_partial_cloud_schema_with_missing_revision(tmp_path):
+    db_engine = database_engine(f"sqlite+libsql:///{tmp_path / 'partial.db'}")
+    try:
+        ensure_database_schema(db_engine)
+        with db_engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM alembic_version")
+            connection.exec_driver_sql("DROP TABLE stories")
+        ensure_database_schema(db_engine)
+        with db_engine.connect() as connection:
+            assert (
+                len(
+                    connection.exec_driver_sql(
+                        "SELECT version_num FROM alembic_version"
+                    ).all()
+                )
+                == 1
+            )
+            assert "stories" in inspect(connection).get_table_names()
+    finally:
+        db_engine.dispose()

@@ -3,6 +3,7 @@ from collections.abc import Generator
 
 from alembic import command
 from alembic.config import Config
+from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -99,10 +100,29 @@ def ensure_database_schema(target: Engine) -> None:
         tables = set(inspect(connection).get_table_names())
         config = Config(str(BACKEND / "alembic.ini"))
         config.attributes["connection"] = connection
-        if "alembic_version" in tables:
+        versioned = "alembic_version" in tables and bool(
+            MigrationContext.configure(connection).get_current_heads()
+        )
+        bootstrap = not tables
+        if versioned:
             command.upgrade(config, "head")
-        elif tables and target.dialect.driver == "libsql":
-            raise RuntimeError("Cloud database has an unversioned schema")
+        elif tables and (
+            target.dialect.driver == "libsql" or "alembic_version" in tables
+        ):
+            # An empty or partially created cloud schema can be completed after
+            # confirming it contains no app rows and matches the current model.
+            inspector = inspect(connection)
+            for name in sorted(tables - {"alembic_version"}):
+                table = Base.metadata.tables.get(name)
+                if table is None or {
+                    column["name"] for column in inspector.get_columns(name)
+                } != set(table.c.keys()):
+                    raise RuntimeError("Unversioned database has an incompatible table")
+                if connection.scalar(select(1).select_from(table).limit(1)) is not None:
+                    raise RuntimeError(
+                        "Unversioned database contains data; schema adoption requires verification"
+                    )
+            bootstrap = True
         elif "messages" in tables:
             columns = {
                 item["name"] for item in inspect(connection).get_columns("messages")
@@ -132,7 +152,7 @@ def ensure_database_schema(target: Engine) -> None:
         ):
             logger.warning("Repairing orphaned database references")
             repair_orphans(connection)
-        if not tables:
+        if bootstrap:
             command.stamp(config, "head")
 
 
