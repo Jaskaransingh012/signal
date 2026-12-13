@@ -28,11 +28,11 @@ from app.services.chat import (
     message_dict,
     user_dict,
 )
-from app.services.group_call_manager import group_calls
+from app.services.realtime import evict_from_call, group_snapshot
 from app.services.listing import list_for_user
 from app.services.message_state import TIMER_LABELS, conversation_users
 from app.services.user_lookup import USER_NOT_FOUND, find_user_by_identifier
-from app.services.ws_manager import manager
+from app.services.ws_manager import manager, realtime_session
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
@@ -44,8 +44,7 @@ async def list_conversations(
     chats = list_for_user(db, user.id)
     for chat in chats:
         if chat["type"] == "group":
-            room = group_calls.by_conversation.get(chat["id"])
-            chat["active_call"] = room.snapshot() if room else None
+            chat["active_call"] = group_snapshot(db, chat["id"])
     return chats
 
 
@@ -54,8 +53,7 @@ async def active_call(
     chat_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
     member_or_403(db, chat_id, user.id)
-    room = group_calls.by_conversation.get(chat_id)
-    return {"active_call": room.snapshot() if room else None}
+    return {"active_call": group_snapshot(db, chat_id)}
 
 
 @router.post("/direct")
@@ -151,7 +149,7 @@ def group_message(
         MessageReceipt(
             message_id=message.id,
             user_id=member_id,
-            status="delivered" if manager.sockets(member_id) else "sent",
+            status="delivered" if manager.sockets(member_id, db) else "sent",
         )
         for member_id in member_ids
         if member_id != actor_id
@@ -206,7 +204,8 @@ async def publish_group(
 ) -> None:
     members = result["members"]
     recipients = [member["id"] for member in members]
-    room = group_calls.by_conversation.get(result["id"])
+    with realtime_session() as db:
+        active_call = group_snapshot(db, result["id"])
     await manager.broadcast(
         recipients,
         {
@@ -216,7 +215,7 @@ async def publish_group(
                 **{
                     key: value for key, value in result.items() if key != "unread_count"
                 },
-                "active_call": room.snapshot() if room else None,
+                "active_call": active_call,
             },
             "members": members,
             "added_user_ids": sorted(added_ids),
@@ -364,7 +363,7 @@ async def remove_member(
     )
     result = conversation_dict(db, chat, user.id)
     db.commit()
-    await group_calls.evict(chat_id, member_id)
+    await evict_from_call(chat_id, member_id)
     await manager.send(
         member_id,
         {

@@ -102,6 +102,11 @@ To use a private AWS S3 bucket on Render or locally, set `MEDIA_STORAGE=s3`, `AW
 
 Configure a Turso Cloud **libSQL** database using `TURSO_DATABASE_URL` (for example, `libsql://my-db-user.turso.io`) and a database-scoped `TURSO_AUTH_TOKEN` with schema and application write access. Set both in Vercel Production or the backend host. Turso takes precedence over the local SQLite fallback. On Vercel, use `MEDIA_STORAGE=s3` with `SIGNAL_AWS_S3_BUCKET`, `SIGNAL_AWS_REGION`, `SIGNAL_AWS_ACCESS_KEY_ID`, and `SIGNAL_AWS_SECRET_ACCESS_KEY`. On other hosts use the same AWS names without `SIGNAL_`. Keep `SECRET_KEY` and the exact HTTPS `ALLOWED_ORIGINS` configured on the backend. Set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1` for the demo login, and set `NEXT_PUBLIC_API_URL` to the deployed API origin.
 
+Production uses authenticated HTTP delta polling under `/api/realtime/connections`. The existing Turso database stores per-tab leases, active direct and group calls, and short-lived event rows. A deployment can scale to multiple backend instances without a separate Redis subscription or a native WebSocket upgrade. Message events contain the existing encrypted envelopes, while WebRTC media still flows between browsers or through the configured TURN servers. Keep the existing Turso, auth, origin, and media variables. The optional `NEXT_PUBLIC_REALTIME_TRANSPORT` override accepts `http` or `websocket`; production defaults to HTTP and local development defaults to WebSocket. Both transports use the shared database.
+
+After deploying, check `/ready` for zero missing tables. In separate browser profiles, sign in with two demo accounts, exchange a message without reloading, accept direct voice and video calls, and join a group call. Confirm the recipient can open a Story and the author can see its view after the feed refreshes. Expired Stories are excluded in SQL even if their scheduled storage cleanup is delayed.
+
+
 A fresh Turso database gets the app schema and Alembic revision automatically. Updating the connection settings creates an empty application database unless you import existing records first. Preserve the old database until the data transfer and cutover have been verified.
 
 Generate independent values for `SECRET_KEY` and, if using ephemeral TURN, `TURN_SHARED_SECRET`:

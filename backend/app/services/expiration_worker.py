@@ -11,7 +11,8 @@ from app.core.database import SessionLocal
 from app.models import Message, MessageAttachment, Story, now
 from app.services.message_state import conversation_users
 from app.services.storage_service import get_s3_storage
-from app.services.stories import audience
+from app.services.realtime import sweep
+from app.services.stories import audience, live_story
 from app.services.ws_manager import manager
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ async def expire_stories() -> int:
     with SessionLocal.begin() as db:
         stories = db.scalars(
             select(Story)
-            .where(Story.expires_at <= now())
+            .where(~live_story())
             .order_by(Story.expires_at, Story.id)
             .limit(250)
         ).all()
@@ -118,4 +119,8 @@ async def expiration_worker() -> None:
             await expire_stories()
         except SQLAlchemyError:
             logger.exception("Could not sweep expired stories")
+        try:
+            await sweep()
+        except SQLAlchemyError:
+            logger.exception("Could not sweep expired realtime state")
         await asyncio.sleep(5)

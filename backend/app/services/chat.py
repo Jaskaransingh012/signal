@@ -14,6 +14,7 @@ from app.models import (
     User,
 )
 from app.services.message_state import message_details, visible_message
+from app.services.ws_manager import manager
 
 
 def member_or_403(
@@ -154,6 +155,8 @@ def conversation_dict(db: Session, chat: Conversation, user_id: str) -> dict:
         )
         .with_only_columns(func.count())
     )
+    online = manager.online_users(db, [member.user_id for member in members])
+    roles = {member.user_id: member.role for member in members}
     other = next((u for u in users if u.id != user_id), None)
     return {
         "id": chat.id,
@@ -163,7 +166,7 @@ def conversation_dict(db: Session, chat: Conversation, user_id: str) -> dict:
         or (other.avatar_color if other else "#2C6BED"),
         "updated_at": chat.updated_at,
         "members": [
-            {**user_dict(u), "role": next(m.role for m in members if m.user_id == u.id)}
+            {**user_dict(u), "is_online": u.id in online, "role": roles[u.id]}
             for u in users
         ],
         "last_message": message_dict(db, latest) if latest else None,

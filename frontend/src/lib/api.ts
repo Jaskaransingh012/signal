@@ -59,6 +59,14 @@ export const send = (
       ...(access ? { Authorization: "Bearer " + access } : {}),
     },
   });
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+  }
+}
 async function read<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
@@ -70,7 +78,7 @@ async function read<T>(response: Response): Promise<T> {
         : typeof detail?.message === "string"
           ? detail.message
           : `Request failed (HTTP ${response.status})`;
-    throw new Error(
+    throw new ApiError(
       message +
         (typeof detail?.remaining_attempts === "number" &&
         detail.remaining_attempts > 0
@@ -79,6 +87,7 @@ async function read<T>(response: Response): Promise<T> {
         (wait && !message.includes("seconds")
           ? " Try again in " + wait + " seconds."
           : ""),
+      response.status,
     );
   }
   if (!body) throw new Error("Invalid server response");
@@ -164,6 +173,38 @@ export async function mediaBlob(path: string): Promise<Blob> {
   return new Blob([buf], { type: mimeType });
 }
 export const api = {
+  openRealtime: (id: string, signal: AbortSignal) =>
+    request<{ cursor: number }>(`/api/realtime/connections/${id}`, {
+      method: "POST",
+      signal,
+    }),
+  closeRealtime: (id: string) => {
+    const { access } = auth();
+    if (access)
+      void send(
+        `/api/realtime/connections/${id}`,
+        {
+          method: "DELETE",
+          keepalive: true,
+        },
+        access,
+      ).catch(() => {});
+  },
+  pollRealtime: (id: string, cursor: number, signal: AbortSignal) =>
+    request<{
+      events: Record<string, unknown>[];
+      cursor: number;
+      more: boolean;
+    }>(`/api/realtime/connections/${id}?cursor=${cursor}`, { signal }),
+  sendRealtime: (
+    id: string,
+    event: Record<string, unknown>,
+    signal: AbortSignal,
+  ) =>
+    request<{ ok: boolean }>(`/api/realtime/connections/${id}/events`, {
+      ...post(event),
+      signal,
+    }),
   iceServers: () =>
     request<{ iceServers: RTCIceServer[] }>("/api/calls/ice-servers", {
       signal: AbortSignal.timeout(4000),

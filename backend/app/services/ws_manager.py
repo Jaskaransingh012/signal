@@ -1,94 +1,128 @@
-import asyncio
-from collections import defaultdict
-from contextlib import suppress
-from time import time
+"""The transport-independent realtime event log and connection leases."""
 
-from fastapi import WebSocket
+import asyncio
+import json
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
+from datetime import timedelta
+
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy import insert, select
+from sqlalchemy.exc import OperationalError
+
+from app.core.database import SessionLocal
+from app.models import RealtimeClient, RealtimeEvent, now
+
+HEARTBEAT_SECONDS = 8
+LEASE_SECONDS = 60
+EVENT_RETENTION = timedelta(minutes=10)
+_session = ContextVar("realtime_session", default=None)
+
+
+@asynccontextmanager
+async def realtime_transaction():
+    with SessionLocal() as db:
+        # libSQL can return SQLITE_BUSY instead of waiting for the current writer.
+        # Retry only lock acquisition, before any event or business mutation.
+        for attempt in range(5):
+            try:
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                break
+            except (OperationalError, ValueError) as error:
+                message = str(error).lower()
+                if attempt == 4 or not any(
+                    key in message for key in ("database is locked", "sqlite_busy")
+                ):
+                    raise
+                db.rollback()
+                await asyncio.sleep(0.025 * 2**attempt)
+        token = _session.set(db)
+        try:
+            yield db
+            db.commit()
+        finally:
+            _session.reset(token)
+
+
+@contextmanager
+def realtime_session():
+    current = _session.get()
+    if current is not None:
+        yield current
+    else:
+        with SessionLocal.begin() as db:
+            yield db
+
+
+def lease_cutoff():
+    return now() - timedelta(seconds=LEASE_SECONDS)
 
 
 class ConnectionManager:
-    def __init__(self) -> None:
-        self.expiry: dict[WebSocket, float] = {}
-        self.sessions: dict[WebSocket, str] = {}
-        self.connections: dict[str, set[WebSocket]] = defaultdict(set)
+    def online_users(self, db, user_ids) -> set[str]:
+        return set(
+            db.scalars(
+                select(RealtimeClient.user_id)
+                .where(
+                    RealtimeClient.user_id.in_(user_ids),
+                    RealtimeClient.heartbeat_at > lease_cutoff(),
+                )
+                .distinct()
+            )
+        )
 
-    async def connect(
-        self,
-        user_id: str,
-        websocket: WebSocket,
-        key: str,
-        expiry: float,
-        subprotocol: str | None = None,
-    ) -> None:
-        await websocket.accept(subprotocol=subprotocol)
-        self.expiry[websocket] = expiry
-        self.sessions[websocket] = key
-        self.connections[user_id].add(websocket)
+    def sockets(self, user_id: str, db=None) -> list[str]:
+        query = select(RealtimeClient.id).where(
+            RealtimeClient.user_id == user_id,
+            RealtimeClient.heartbeat_at > lease_cutoff(),
+        )
+        if db is not None:
+            return list(db.scalars(query))
+        with realtime_session() as session:
+            return list(session.scalars(query))
 
-    def disconnect(self, user_id: str, websocket: WebSocket) -> bool:
-        self.expiry.pop(websocket, None)
-        self.sessions.pop(websocket, None)
-        if websocket not in self.connections.get(user_id, ()):
+    async def send_socket(self, client_id: str | None, event: dict) -> bool:
+        if not client_id:
             return False
-        self.connections[user_id].discard(websocket)
-        if not self.connections[user_id]:
-            del self.connections[user_id]
-            return True
-        return False
-
-    async def revoke_user(self, user_id: str):
-        families = {
-            self.sessions.get(socket) for socket in self.connections.get(user_id, ())
-        }
-        for family in families:
-            if family:
-                await self.revoke(family)
-
-    async def revoke(self, key: str):
-        from app.services.group_call_manager import group_calls
-
-        targets = [
-            (user_id, socket)
-            for user_id, sockets in self.connections.items()
-            for socket in sockets
-            if self.sessions.get(socket) == key
-        ]
-        for user_id, socket in targets:
-            self.disconnect(user_id, socket)
-            with suppress(RuntimeError, OSError):
-                await socket.close(code=4401)
-            await group_calls.disconnected(user_id, socket)
-
-    def sockets(self, user_id: str) -> list[WebSocket]:
-        return [
-            socket
-            for socket in self.connections.get(user_id, ())
-            if socket in self.sessions and self.expiry[socket] > time()
-        ]
-
-    async def send_socket(self, socket: WebSocket, event: dict) -> bool:
-        if socket not in self.sessions or self.expiry[socket] <= time():
-            return False
-        try:
-            await asyncio.wait_for(socket.send_json(jsonable_encoder(event)), 5)
-        except Exception:  # noqa: BLE001 - dead sockets can fail in multiple ways
-            self.sessions.pop(socket, None)
-            with suppress(RuntimeError, OSError):
-                await socket.close(code=1011)
-            return False
+        with realtime_session() as db:
+            client = db.get(RealtimeClient, client_id)
+            if client is None or client.heartbeat_at <= lease_cutoff():
+                return False
+            db.add(
+                RealtimeEvent(
+                    user_id=client.user_id,
+                    client_id=client_id,
+                    payload=json.dumps(jsonable_encoder(event), separators=(",", ":")),
+                )
+            )
         return True
 
-    async def send(self, user_id: str, event: dict) -> None:
-        for socket in self.sockets(user_id):
-            await self.send_socket(socket, event)
+    async def send(self, user_id: str, event: dict, *, db=None) -> None:
+        await self.broadcast([user_id], event, db=db)
 
     async def broadcast(
-        self, user_ids: list[str], event: dict, exclude: str | None = None
+        self, user_ids: list[str], event: dict, exclude: str | None = None, *, db=None
     ) -> None:
-        await asyncio.gather(
-            *(self.send(user_id, event) for user_id in user_ids if user_id != exclude)
-        )
+        recipients = set(user_ids) - {exclude}
+        if not recipients:
+            return
+        payload = json.dumps(jsonable_encoder(event), separators=(",", ":"))
+        with realtime_session() if db is None else nullcontext(db) as session:
+            session.execute(
+                insert(RealtimeEvent).values(
+                    [{"user_id": user_id, "payload": payload} for user_id in recipients]
+                )
+            )
+
+    async def revoke(self, key: str) -> None:
+        from app.services.realtime import remove_clients
+
+        await remove_clients(RealtimeClient.family == key)
+
+    async def revoke_user(self, user_id: str) -> None:
+        from app.services.realtime import remove_clients
+
+        await remove_clients(RealtimeClient.user_id == user_id)
 
 
 manager = ConnectionManager()

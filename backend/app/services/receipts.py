@@ -7,7 +7,7 @@ from app.services.ws_manager import manager
 
 
 def advance(
-    db: Session, user_id: str, chat_id: str | None = None
+    db: Session, user_id: str, chat_id: str | None = None, *, commit: bool = True
 ) -> list[tuple[str, str, str]]:
     """Advance pending deliveries on connect or mark a conversation read."""
     messages = select(Message.id).where(visible_message())
@@ -39,7 +39,8 @@ def advance(
         updates.extend(
             (sender, mid, status) for (sender, mid), status in lowest.items()
         )
-    db.commit()
+    if commit:
+        db.commit()
     return updates
 
 

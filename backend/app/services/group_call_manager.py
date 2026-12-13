@@ -2,14 +2,13 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
+from time import time
 
-from fastapi import WebSocket
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import MAX_GROUP_CALL_PARTICIPANTS
-from app.core.database import SessionLocal
 from app.core.rate_limit import allowed
 from app.models import (
     CallLog,
@@ -20,7 +19,7 @@ from app.models import (
     now,
 )
 from app.services.call_manager import (
-    calls,
+    CallManager,
     finish_log,
     ice_candidate,
     identifier,
@@ -28,7 +27,7 @@ from app.services.call_manager import (
     requested_call_type,
     signaling_sdp,
 )
-from app.services.ws_manager import manager
+from app.services.ws_manager import manager, realtime_session
 
 SOLO_TIMEOUT_SECONDS = 45
 logger = logging.getLogger(__name__)
@@ -44,7 +43,7 @@ class GroupCallError(Exception):
 class Participant:
     user_id: str
     participant_id: str
-    socket: WebSocket
+    socket: str
     joined_at: datetime
     display_name: str
     avatar_initials: str
@@ -79,7 +78,7 @@ class Room:
     participants: dict[str, Participant] = field(default_factory=dict)
     declined: set[str] = field(default_factory=set)
     revision: int = 0
-    timeout: asyncio.Task | None = None
+    deadline: float | None = None
 
     def summary(self) -> dict:
         return {
@@ -138,13 +137,13 @@ def group_members(
 
 
 class GroupCallManager:
-    def __init__(self) -> None:
-        # The WebSocket loop owns these maps and the shared direct/group reservations.
+    def __init__(self, calls: CallManager) -> None:
+        self.calls = calls
         self.rooms: dict[str, Room] = {}
         self.by_conversation: dict[str, Room] = {}
 
     async def join(
-        self, user_id: str, socket: WebSocket, kind: str, event: dict, unified: bool
+        self, user_id: str, socket: str, kind: str, event: dict, unified: bool
     ) -> None:
         call_id = identifier(event, "call_id") if kind == "join" else None
         if call_id:
@@ -171,13 +170,13 @@ class GroupCallManager:
         )
         if call_type == "voice":
             media["is_video_off"] = True
-        with SessionLocal.begin() as db:
+        with realtime_session() as db:
             chat, members = group_members(db, chat_id, user_id)
             if call_id and (room is None or room.id != call_id):
                 raise GroupCallError("CALL_ENDED", "This group call has ended.")
-            reservation = calls.user_active_call.get(user_id)
+            reservation = self.calls.user_active_call.get(user_id)
             existing = room.participants.get(user_id) if room else None
-            if reservation and (existing is None or existing.socket is not socket):
+            if reservation and (existing is None or existing.socket != socket):
                 raise GroupCallError("ALREADY_IN_CALL", "You are already in a call.")
             if existing:
                 state = room.roster_event("state", request_id=request_id, offer_to=[])
@@ -240,14 +239,13 @@ class GroupCallManager:
             offer_to = list(room.participants)
             room.participants[user_id] = participant
             room.revision += 1
-            calls.user_active_call[user_id] = room.id
+            self.calls.user_active_call[user_id] = room.id
             if created:
                 self.rooms[room.id] = self.by_conversation[chat_id] = room
                 if not room.unified:
-                    room.timeout = asyncio.create_task(self.solo_timeout(room))
-            elif room.timeout:
-                room.timeout.cancel()
-                room.timeout = None
+                    room.deadline = time() + SOLO_TIMEOUT_SECONDS
+            else:
+                room.deadline = None
             state = room.roster_event("state", request_id=request_id, offer_to=offer_to)
             update = (
                 room.roster_event("started")
@@ -285,14 +283,9 @@ class GroupCallManager:
             *(
                 manager.send_socket(tab, room.event("dismiss"))
                 for tab in manager.sockets(user_id)
-                if tab is not socket
+                if tab != socket
             )
         )
-
-    async def solo_timeout(self, room: Room) -> None:
-        await asyncio.sleep(SOLO_TIMEOUT_SECONDS)
-        if self.rooms.get(room.id) is room and len(room.participants) == 1:
-            await self.depart(room, next(iter(room.participants)), "timeout")
 
     async def depart(self, room: Room, user_id: str, reason: str) -> None:
         participant = room.participants.get(user_id)
@@ -301,7 +294,7 @@ class GroupCallManager:
         last = len(room.participants) == 1
         message = None
         try:
-            with SessionLocal.begin() as db:
+            with realtime_session() as db:
                 row = db.get(CallParticipant, participant.participant_id)
                 row.status, row.left_at = "left", now()
                 members = member_ids(db, room.conversation_id)
@@ -322,12 +315,10 @@ class GroupCallManager:
             status, duration = "canceled", 0
         room.participants.pop(user_id)
         room.revision += 1
-        calls.user_active_call.pop(user_id, None)
+        self.calls.user_active_call.pop(user_id, None)
         if last:
             self.rooms.pop(room.id, None)
             self.by_conversation.pop(room.conversation_id, None)
-            if room.timeout and room.timeout is not asyncio.current_task():
-                room.timeout.cancel()
         update = room.roster_event("participant_left", user_id=user_id)
         if reason == "removed_from_group":
             removed = room.roster_event(
@@ -362,10 +353,10 @@ class GroupCallManager:
                     members, {"type": "message:new", "message": message}
                 )
 
-    async def disconnected(self, user_id: str, socket: WebSocket) -> None:
-        room = self.rooms.get(calls.user_active_call.get(user_id, ""))
+    async def disconnected(self, user_id: str, socket: str) -> None:
+        room = self.rooms.get(self.calls.user_active_call.get(user_id, ""))
         participant = room.participants.get(user_id) if room else None
-        if participant and participant.socket is socket:
+        if participant and participant.socket == socket:
             await self.depart(room, user_id, "disconnected")
 
     async def evict(self, chat_id: str, user_id: str) -> None:
@@ -389,7 +380,7 @@ class GroupCallManager:
     async def handle(
         self,
         user_id: str,
-        socket: WebSocket,
+        socket: str,
         kind: str,
         event: dict,
         *,
@@ -403,7 +394,7 @@ class GroupCallManager:
         room = self.rooms.get(call_id)
         if room is None:
             raise GroupCallError("CALL_ENDED", "This group call has ended.")
-        with SessionLocal.begin() as db:
+        with realtime_session() as db:
             _, members = group_members(db, room.conversation_id, user_id)
             if (
                 action == "decline"
@@ -424,7 +415,7 @@ class GroupCallManager:
                 room.declined.add(user_id)
             await manager.send(user_id, room.event("dismiss"))
             return
-        if participant is None or participant.socket is not socket:
+        if participant is None or participant.socket != socket:
             raise GroupCallError(
                 "FORBIDDEN", "This tab is not participating in the call."
             )
@@ -494,6 +485,3 @@ class GroupCallManager:
         if target.unified:
             signal.update(type=f"call:{action}", is_group=True)
         await manager.send_socket(target.socket, signal)
-
-
-group_calls = GroupCallManager()

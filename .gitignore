@@ -15,6 +15,7 @@ node_modules/
 *.db.*
 *.sqlite*
 .next-e2e/
+.next-e2e-http/
 test-results/
 playwright-report/
 *.pem

@@ -5,9 +5,8 @@ from uuid import uuid4
 import pytest
 
 from app.core.database import SessionLocal
-from app.models import CallLog, now
+from app.models import CallLog, RealtimeCall, now
 from app.services import call_manager
-from app.services.call_manager import calls
 
 from .conftest import auth, ws_url
 from .test_websocket import receive_type
@@ -185,8 +184,7 @@ def test_abrupt_disconnect_releases_both_users(client):
         with SessionLocal() as db:
             log = db.get(CallLog, call_id)
             assert log.status == "completed"
-            assert log.caller_id not in calls.user_active_call
-            assert log.callee_id not in calls.user_active_call
+            assert db.get(RealtimeCall, call_id) is None
         with client.websocket_connect(ws_url(client, alice)) as reconnected:
             callback = invite(callee, reconnected, chat_id)["call_id"]
             signal(callee, "cancel", callback)

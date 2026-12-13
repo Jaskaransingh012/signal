@@ -134,6 +134,8 @@ def toggle_message_reaction(
     conversation_id: str,
     message_id: str,
     emoji: str,
+    *,
+    commit: bool = True,
 ) -> dict:
     from app.services.chat import member_or_403
 
@@ -177,7 +179,8 @@ def toggle_message_reaction(
         reaction.emoji = emoji
     db.flush()
     reactions = message_details(db, [message])[message.id][0]
-    db.commit()
+    if commit:
+        db.commit()
     return {
         "type": "message:reaction_updated",
         "conversation_id": conversation_id,

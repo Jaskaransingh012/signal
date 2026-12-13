@@ -243,10 +243,14 @@ async def upload_media(
                     MessageReceipt(
                         message_id=message.id,
                         user_id=peer,
-                        status="delivered" if peer in manager.connections else "sent",
+                        status="delivered" if manager.sockets(peer, db) else "sent",
                     )
                 )
         chat.updated_at = now()
+        result = message_dict(db, message)
+        await manager.broadcast(
+            peers, {"type": "message:new", "message": result}, db=db
+        )
         db.commit()
     except BaseException as exc:
         db.rollback()
@@ -263,8 +267,6 @@ async def upload_media(
     finally:
         if storage is not None or settings.media_storage == "database":
             path.unlink(missing_ok=True)
-    result = message_dict(db, message)
-    await manager.broadcast(peers, {"type": "message:new", "message": result})
     return result
 
 

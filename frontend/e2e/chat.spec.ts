@@ -14,10 +14,12 @@ async function submitDemoAuth(page: Page, button: Locator, endpoint: string) {
       button.click(),
     ]).then(([response]) => response);
   let response = await submit();
-  const retryAfter = Number(response.headers()["retry-after"]);
-  if (response.status() === 429 && retryAfter > 0 && retryAfter <= 60) {
-    // All local browser sessions share the backend's per-IP request budget.
-    await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
+  const deadline = Date.now() + 65_000;
+  while (response.status() === 429) {
+    const wait = Number(response.headers()["retry-after"]) * 1000;
+    if (!wait || Date.now() + wait > deadline) break;
+    // The suite shares the server's per-IP quota. Wait just past its reset.
+    await new Promise((resolve) => setTimeout(resolve, wait + 250));
     response = await submit();
   }
   expect(response.status(), `POST /api/auth/${endpoint}`).toBe(200);
@@ -56,7 +58,9 @@ async function demoLogin(page: Page, identifier: string) {
   await enterDeliveredCode(page, fixtures[identifier] ?? identifier);
   expect((await enrollment).ok()).toBe(true);
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
-  await expect(page.getByText("Live updates disconnected. Reconnecting…")).toHaveCount(0);
+  await expect(
+    page.getByText("Live updates disconnected. Reconnecting…"),
+  ).toHaveCount(0);
 }
 
 test("live reactions, quoted replies, timers and layered shortcuts", async ({
@@ -761,17 +765,22 @@ test("add and open a contact by phone while live chat is disconnected", async ({
   await lookup.fill("00 1 (555) 010-2");
   await page.route(
     "**/api/conversations/direct",
-    (route) => route.fulfill({
-      status: 503,
-      headers: { "Access-Control-Allow-Origin": new URL(page.url()).origin },
-      json: { detail: "Temporarily unavailable" },
-    }),
+    (route) =>
+      route.fulfill({
+        status: 503,
+        headers: { "Access-Control-Allow-Origin": new URL(page.url()).origin },
+        json: { detail: "Temporarily unavailable" },
+      }),
     { times: 1 },
   );
   await lookup.press("Enter");
-  await expect(dialog.getByRole("alert")).toContainText("Could not open chat. Temporarily unavailable");
-  const history = page.waitForResponse((response) =>
-    /\/api\/conversations\/[^/]+\/messages$/.test(response.url()) && response.ok(),
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Could not open chat. Temporarily unavailable",
+  );
+  const history = page.waitForResponse(
+    (response) =>
+      /\/api\/conversations\/[^/]+\/messages$/.test(response.url()) &&
+      response.ok(),
   );
   await lookup.press("Enter");
   await expect(dialog).toHaveCount(0);
@@ -796,6 +805,7 @@ test("group membership and admin controls update live across sessions", async ({
   page,
   browser,
 }) => {
+  test.setTimeout(120_000);
   const bob = await browser.newPage();
   const elena = await browser.newPage();
   try {
@@ -1193,6 +1203,144 @@ voiceTest(
     } finally {
       await bob.close();
       await maya.close();
+    }
+  },
+);
+
+voiceTest(
+  "production HTTP transport delivers encrypted chat, voice and video across backend workers",
+  async ({ page, browser }) => {
+    test.setTimeout(90_000);
+    const bob = await browser.newPage();
+    try {
+      // Auth and history still hit the first process. Bob's realtime traffic
+      // reaches a second uvicorn process, using only the common SQLite file.
+      await bob.route("**/api/realtime/connections/**", async (route) => {
+        const url = new URL(route.request().url());
+        url.port = "8238";
+        await route.fulfill({ response: await route.fetch({ url: url.href }) });
+      });
+      await trackCallMedia(page);
+      await trackCallMedia(bob);
+      await demoLogin(page, "alice");
+      await demoLogin(bob, "bob");
+      const all = [page, bob];
+      await page.getByRole("button", { name: /^Bob Rivera/ }).click();
+      await bob.getByRole("button", { name: /^Alice Chen/ }).click();
+      const message = "Encrypted HTTP delivery across workers";
+      const posted = page.waitForRequest((request) => {
+        if (request.method() !== "POST" || !request.url().endsWith("/events"))
+          return false;
+        return request.postDataJSON()?.type === "message:send";
+      });
+      const composer = page.getByRole("textbox", {
+        name: "Message",
+        exact: true,
+      });
+      await composer.fill(message);
+      await composer.press("Enter");
+      const request = await posted;
+      expect(request.postDataJSON().is_encrypted).toBe(true);
+      expect(request.postData()).not.toContain(message);
+      await expect(
+        bob.locator("[data-message-id]").getByText(message),
+      ).toBeVisible();
+
+      for (const mode of ["Voice", "Video"]) {
+        await page.getByTitle(`${mode} call`, { exact: true }).click();
+        await bob
+          .getByRole("dialog", { name: `Incoming ${mode.toLowerCase()} call` })
+          .getByTitle("Accept call")
+          .click();
+        for (const tab of all) {
+          const peer = tab === page ? "Bob Rivera" : "Alice Chen";
+          if (mode === "Video") {
+            await expect
+              .poll(
+                () =>
+                  tab
+                    .getByLabel(`${peer} camera`, { exact: true })
+                    .evaluate(
+                      (node: HTMLVideoElement) =>
+                        node.videoWidth > 0 && node.currentTime > 0,
+                    ),
+                { timeout: 15000 },
+              )
+              .toBe(true);
+          } else {
+            await expect
+              .poll(
+                () =>
+                  tab
+                    .locator("main > audio")
+                    .first()
+                    .evaluate((node: HTMLAudioElement) => node.currentTime),
+                { timeout: 15000 },
+              )
+              .toBeGreaterThan(0.1);
+          }
+        }
+        await page.getByTitle("End call").click();
+        await expect(bob.getByTitle("End call")).toHaveCount(0);
+      }
+
+      for (const tab of all) {
+        await tab
+          .getByRole("button", { name: "Engineering Team", exact: true })
+          .click();
+      }
+      for (const mode of ["Voice", "Video"]) {
+        await page.getByTitle(`${mode} call`, { exact: true }).click();
+        await bob
+          .getByRole("dialog", { name: /Incoming group/ })
+          .getByRole("button", { name: /^Join/ })
+          .click();
+        for (const tab of all) {
+          await expect
+            .poll(
+              () =>
+                tab
+                  .locator("audio[data-group-peer]")
+                  .first()
+                  .evaluate((node: HTMLAudioElement) => node.currentTime),
+              { timeout: 15000 },
+            )
+            .toBeGreaterThan(0.1);
+        }
+        if (mode === "Video") {
+          for (const tab of all) {
+            await expect
+              .poll(
+                () =>
+                  tab
+                    .locator("video")
+                    .evaluateAll(
+                      (videos) =>
+                        videos.filter(
+                          (video) =>
+                            video.videoWidth > 0 && video.currentTime > 0,
+                        ).length,
+                    ),
+                { timeout: 15000 },
+              )
+              .toBeGreaterThan(1);
+          }
+        }
+        await bob.getByTitle("Leave group call").click();
+        await page.getByTitle("Leave group call").click();
+        // The controls close immediately, but the leave acknowledgments and the
+        // final call history event can arrive on a subsequent HTTP poll.
+        for (const tab of all) {
+          await expect(
+            tab
+              .locator("[data-message-id]")
+              .getByText(`Group ${mode.toLowerCase()} call`, { exact: true })
+              .last(),
+          ).toBeVisible();
+        }
+      }
+    } finally {
+      await bob.close();
     }
   },
 );

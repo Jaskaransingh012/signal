@@ -5,7 +5,11 @@ export default function nextConfig(phase) {
   validateApiOrigin(process.env.NEXT_PUBLIC_API_URL, production);
   return {
     experimental: { useTypeScriptCli: false },
-    distDir: process.env.CHAT_E2E_DIR ? ".next-e2e" : ".next",
+    distDir: process.env.CHAT_E2E_DIR
+      ? process.env.NEXT_PUBLIC_REALTIME_TRANSPORT === "http"
+        ? ".next-e2e-http"
+        : ".next-e2e"
+      : ".next",
     devIndicators: false,
     poweredByHeader: false,
     async headers() {

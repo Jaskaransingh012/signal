@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import inspect, text, update
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -21,7 +21,6 @@ from app.core.config import (
     settings,
 )
 from app.core.database import (
-    SessionLocal,
     engine,
     ensure_database_schema,
     missing_database_tables,
@@ -30,7 +29,6 @@ from app.core.group_call_schema import ensure_sqlite_call_schema
 from app.core.logging import configure_logs, request_id_context
 from app.core.message_schema import ensure_sqlite_message_schema
 from app.core.rate_limit import allowed, client_ip
-from app.models import User
 from app.routers import (
     auth,
     calls,
@@ -41,8 +39,8 @@ from app.routers import (
     stories,
     ws,
 )
-from app.services.call_manager import recover_calls
 from app.services.expiration_worker import expiration_worker
+from app.routers.ws import MAX_FRAME_SIZE
 from app.services.storage_service import get_s3_storage
 
 
@@ -61,10 +59,6 @@ async def lifespan(_: FastAPI):
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not storage_ready():
         raise RuntimeError("UPLOAD_DIR must exist and be writable")
-    with SessionLocal.begin() as db:
-        db.execute(update(User).where(User.is_online.is_(True)).values(is_online=False))
-    with SessionLocal() as db:
-        recover_calls(db)
     worker = asyncio.create_task(expiration_worker())
     logger.info("Application ready", extra={"event_name": "startup"})
     try:
@@ -136,6 +130,8 @@ async def guard(request: Request, call_next):
             max(settings.max_file_size_mb * 1024 * 1024, MAX_VOICE_BYTES) + 1024 * 1024
             if request.url.path.endswith("/messages/media")
             or request.url.path == "/api/stories"
+            else MAX_FRAME_SIZE
+            if request.url.path.startswith("/api/realtime/connections/")
             else 32768
         )
         if (
@@ -147,7 +143,11 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "A bounded request body is required"}, 413)
     ip = client_ip(request)
     if request.url.path.startswith("/api/") and (
-        not allowed("api", ip, 300)
+        not allowed(
+            "realtime-api" if request.url.path.startswith("/api/realtime/") else "api",
+            ip,
+            1800 if request.url.path.startswith("/api/realtime/") else 300,
+        )
         or (
             request.url.path.rstrip("/") in {"/api/auth/register", "/api/auth/login"}
             and not allowed("auth", ip, 12)

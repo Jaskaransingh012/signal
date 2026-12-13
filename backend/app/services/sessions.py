@@ -10,7 +10,6 @@ from app.core.rate_limit import client_ip
 from app.core.security import active_session, digest, needs_pin, sign, unauthorized
 from app.models import RefreshSession, User, WebSocketTicket, now, uid
 from app.services.chat import user_dict
-from app.services.presence import presence
 from app.services.ws_manager import manager
 
 
@@ -94,8 +93,6 @@ async def disconnect(user_id: str, family: str | None):
         await manager.revoke(family)
     else:
         await manager.revoke_user(user_id)
-    if not manager.connections.get(user_id):
-        await presence(user_id, False)
 
 
 def rotate(db: Session, request: Request, raw: str):

@@ -11,6 +11,7 @@ from app.models import (
 )
 from app.services.chat import message_dict, user_dict
 from app.services.message_state import message_details, visible_message
+from app.services.ws_manager import manager
 
 
 def list_for_user(db: Session, user_id: str) -> list[dict]:
@@ -32,6 +33,7 @@ def list_for_user(db: Session, user_id: str) -> list[dict]:
             select(User).where(User.id.in_({m.user_id for m in member_rows}))
         ).all()
     }
+    online = manager.online_users(db, list(users))
     latest_id = (
         select(Message.id)
         .where(Message.conversation_id == Conversation.id, visible_message())
@@ -118,7 +120,12 @@ def list_for_user(db: Session, user_id: str) -> list[dict]:
                 or (other.avatar_color if other else "#2C6BED"),
                 "updated_at": chat.updated_at,
                 "members": [
-                    {**user_dict(users[m.user_id]), "role": m.role} for m in members
+                    {
+                        **user_dict(users[m.user_id]),
+                        "is_online": m.user_id in online,
+                        "role": m.role,
+                    }
+                    for m in members
                 ],
                 "last_message": last_payload,
                 "unread_count": unread.get(chat.id, 0),

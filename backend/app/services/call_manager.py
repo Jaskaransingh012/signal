@@ -1,14 +1,13 @@
-import asyncio
 import json
 import logging
+from time import time
 from dataclasses import dataclass, field
 
-from fastapi import HTTPException, WebSocket
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.database import SessionLocal
 from app.core.rate_limit import allowed
 from app.models import (
     CallLog,
@@ -22,7 +21,7 @@ from app.models import (
 )
 from app.services.chat import message_dict, user_dict
 from app.services.message_state import stamp_message
-from app.services.ws_manager import manager
+from app.services.ws_manager import manager, realtime_session
 
 RING_SECONDS = 35
 logger = logging.getLogger(__name__)
@@ -71,7 +70,7 @@ def timeline_message(db: Session, log: CallLog, *, receipt_status: str) -> Messa
         MessageReceipt(
             message_id=log.id,
             user_id=user_id,
-            status=("delivered" if manager.sockets(user_id) else "sent")
+            status=("delivered" if manager.sockets(user_id, db) else "sent")
             if log.is_group
             else receipt_status,
         )
@@ -95,25 +94,10 @@ def finish_log(db: Session, log: CallLog, status: str) -> dict | None:
         db,
         log,
         receipt_status="delivered"
-        if log.callee_id and manager.sockets(log.callee_id)
+        if log.callee_id and manager.sockets(log.callee_id, db)
         else "sent",
     )
     return message_dict(db, message)
-
-
-def recover_calls(db: Session) -> None:
-    for log in db.scalars(select(CallLog).where(CallLog.ended_at.is_(None))):
-        finish_log(db, log, "completed" if log.answered_at else "missed")
-        if log.is_group:
-            for participant in db.scalars(
-                select(CallParticipant).where(
-                    CallParticipant.call_id == log.id,
-                    CallParticipant.status == "joined",
-                )
-            ):
-                participant.status = "left"
-                participant.left_at = log.ended_at
-    db.commit()
 
 
 @dataclass
@@ -122,10 +106,10 @@ class ActiveCall:
     conversation_id: str
     caller: str
     callee: str
-    caller_socket: WebSocket
-    ringing_sockets: set[WebSocket] = field(default_factory=set)
-    callee_socket: WebSocket | None = None
-    timeout: asyncio.Task | None = None
+    caller_socket: str
+    ringing_sockets: set[str] = field(default_factory=set)
+    callee_socket: str | None = None
+    deadline: float | None = None
     offered: bool = False
     answered: bool = False
     call_type: str = "voice"
@@ -143,11 +127,10 @@ class ActiveCall:
 
 class CallManager:
     def __init__(self):
-        # Access stays on the WebSocket event loop. Mutate state before yielding.
         self.active_calls: dict[str, ActiveCall] = {}
         self.user_active_call: dict[str, str] = {}
 
-    async def invite(self, user_id: str, socket: WebSocket, event: dict) -> None:
+    async def invite(self, user_id: str, socket: str, event: dict) -> None:
         chat_id = identifier(event, "conversation_id")
         call_type = requested_call_type(event)
         request_id = event.get("request_id")
@@ -155,7 +138,7 @@ class CallManager:
             identifier(event, "request_id")
         if not allowed("call-invite", user_id, 12):
             raise HTTPException(429, "Too many call attempts. Try again in a minute.")
-        with SessionLocal.begin() as db:
+        with realtime_session() as db:
             chat = db.get(Conversation, chat_id)
             members = set(
                 db.scalars(
@@ -171,7 +154,7 @@ class CallManager:
                     400, f"{call_type.title()} calls require a one-to-one chat"
                 )
             callee = next(iter(members - {user_id}))
-            sockets = set(manager.sockets(callee))
+            sockets = set(manager.sockets(callee, db))
             busy = user_id in self.user_active_call or callee in self.user_active_call
             status = "busy" if busy else "ringing" if sockets else "missed"
             log = CallLog(
@@ -202,7 +185,7 @@ class CallManager:
         else:
             self.active_calls[call.id] = call
             self.user_active_call[user_id] = self.user_active_call[callee] = call.id
-            call.timeout = asyncio.create_task(self.ring_timeout(call))
+            call.deadline = time() + RING_SECONDS
             if not await manager.send_socket(
                 socket, call.event("ringing", callee=peer, request_id=request_id)
             ):
@@ -215,14 +198,6 @@ class CallManager:
                 ):
                     break
                 await manager.send_socket(target, call.event("incoming", caller=caller))
-
-    async def ring_timeout(self, call: ActiveCall) -> None:
-        await asyncio.sleep(RING_SECONDS)
-        if call.callee_socket is None:
-            try:
-                await self.finish(call, "missed")
-            except SQLAlchemyError:
-                logger.error("Could not persist call timeout for %s", call.id)
 
     async def broadcast_message(self, call: ActiveCall, message: dict) -> None:
         await manager.broadcast(
@@ -237,11 +212,9 @@ class CallManager:
         self.active_calls.pop(call.id)
         self.user_active_call.pop(call.caller)
         self.user_active_call.pop(call.callee)
-        if call.timeout and call.timeout is not asyncio.current_task():
-            call.timeout.cancel()
         message = None
         try:
-            with SessionLocal.begin() as db:
+            with realtime_session() as db:
                 log = db.get(CallLog, call.id)
                 if log:
                     message = finish_log(db, log, status)
@@ -253,9 +226,7 @@ class CallManager:
         if message:
             await self.broadcast_message(call, message)
 
-    async def handle(
-        self, user_id: str, socket: WebSocket, kind: str, event: dict
-    ) -> None:
+    async def handle(self, user_id: str, socket: str, kind: str, event: dict) -> None:
         if kind == "call:invite":
             await self.invite(user_id, socket, event)
             return
@@ -263,8 +234,8 @@ class CallManager:
         call = self.active_calls.get(call_id)
         if call is None or user_id not in (call.caller, call.callee):
             raise HTTPException(403, "Call is unavailable")
-        caller = user_id == call.caller and socket is call.caller_socket
-        callee = user_id == call.callee and socket is call.callee_socket
+        caller = user_id == call.caller and socket == call.caller_socket
+        callee = user_id == call.callee and socket == call.callee_socket
         ringing = call.callee_socket is None
         if ringing and socket in call.ringing_sockets and user_id == call.callee:
             if kind == "call:reject":
@@ -274,14 +245,13 @@ class CallManager:
                 initial_media = media_update(
                     event, default={"is_video_off": call.call_type != "video"}
                 )
-                with SessionLocal.begin() as db:
+                with realtime_session() as db:
                     log = db.get(CallLog, call.id)
                     log.status = "connected"
                     log.answered_at = now()
                 call.callee_socket = socket
                 call.media[user_id] = initial_media
-                if call.timeout:
-                    call.timeout.cancel()
+                call.deadline = None
                 # Acknowledge the winning tab before allowing the caller's offer.
                 await manager.send_socket(socket, call.event("accepted"))
                 if self.active_calls.get(call.id) is call:
@@ -332,7 +302,7 @@ class CallManager:
             call.event(kind.removeprefix("call:"), from_user_id=user_id, **payload),
         )
 
-    async def disconnected(self, user_id: str, socket: WebSocket) -> None:
+    async def disconnected(self, user_id: str, socket: str) -> None:
         call = self.active_calls.get(self.user_active_call.get(user_id, ""))
         if not call:
             return
@@ -343,7 +313,7 @@ class CallManager:
                 if socket in (call.caller_socket, call.callee_socket)
                 else None
             )
-        elif socket is call.caller_socket:
+        elif socket == call.caller_socket:
             status = "canceled"
         else:
             status = (
@@ -414,6 +384,3 @@ def ice_candidate(candidate) -> dict:
     ):
         raise ValueError("Invalid ICE candidate")
     return candidate
-
-
-calls = CallManager()

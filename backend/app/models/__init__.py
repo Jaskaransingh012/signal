@@ -6,6 +6,8 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Float,
+    Integer,
     Index,
     LargeBinary,
     String,
@@ -344,3 +346,40 @@ class StoryView(Base):
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     viewed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+
+
+class RealtimeClient(Base):
+    __tablename__ = "realtime_clients"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    family: Mapped[str] = mapped_column(String(36), index=True)
+    heartbeat_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
+    initial_cursor: Mapped[int] = mapped_column(Integer)
+
+
+class RealtimeEvent(Base):
+    __tablename__ = "realtime_events"
+    __table_args__ = (
+        Index("ix_realtime_events_user_cursor", "user_id", "id"),
+        {"sqlite_autoincrement": True},
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    client_id: Mapped[str | None] = mapped_column(String(36))
+    payload: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now, index=True)
+
+
+class RealtimeCall(Base):
+    __tablename__ = "realtime_calls"
+    id: Mapped[str] = mapped_column(
+        ForeignKey("call_logs.id", ondelete="CASCADE"), primary_key=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    is_group: Mapped[bool] = mapped_column(Boolean)
+    payload: Mapped[str] = mapped_column(Text)
+    deadline: Mapped[float | None] = mapped_column(Float, index=True)

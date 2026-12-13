@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 
 from sqlalchemy import select
 
@@ -25,7 +26,12 @@ def can_view_story(db, viewer_id, story):
     return viewer_id == story.author_id or viewer_id in audience(db, story)
 
 
+def live_story():
+    instant = now()
+    return (Story.expires_at > instant) & (Story.created_at > instant - timedelta(hours=24))
+
+
 def story_by_id(db, story_id):
     return db.scalar(
-        select(Story).where(Story.id == story_id, Story.expires_at > now())
+        select(Story).where(Story.id == story_id, live_story())
     )

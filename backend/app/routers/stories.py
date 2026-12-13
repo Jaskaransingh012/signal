@@ -33,7 +33,13 @@ from app.services.media_service import save, target
 from app.services.message_encryption import validated_envelope
 from app.services.message_state import stamp_message
 from app.services.storage_service import S3AttachmentResponse, get_s3_storage
-from app.services.stories import audience, can_view_story, contacts_for, story_by_id
+from app.services.stories import (
+    audience,
+    can_view_story,
+    contacts_for,
+    live_story,
+    story_by_id,
+)
 from app.services.ws_manager import manager
 
 router = APIRouter(prefix="/api/stories", tags=["stories"])
@@ -144,6 +150,11 @@ async def create_story(db, user, body, file):
         db.flush()
         recipients = list(audience(db, story))
         result = story_dict(story, count=0)
+        await manager.broadcast(
+            recipients,
+            {"type": "story:new", "story_id": story.id, "author_id": user.id},
+            db=db,
+        )
         db.commit()
     except BaseException as exc:
         db.rollback()
@@ -159,9 +170,6 @@ async def create_story(db, user, body, file):
     finally:
         if stage is not None:
             stage.unlink(missing_ok=True)
-    await manager.broadcast(
-        recipients, {"type": "story:new", "story_id": story.id, "author_id": user.id}
-    )
     return result
 
 
@@ -197,7 +205,7 @@ def feed(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     stories = db.scalars(
         select(Story)
         .where(
-            Story.expires_at > now(),
+            live_story(),
             (
                 (Story.author_id == user.id)
                 | Story.author_id.in_(
@@ -268,11 +276,12 @@ async def view(
     view_id = db.scalar(
         sqlite_insert(StoryView)
         .values(story_id=story.id, viewer_id=user.id)
-        .on_conflict_do_nothing(index_elements=[StoryView.story_id, StoryView.viewer_id])
+        .on_conflict_do_nothing(
+            index_elements=[StoryView.story_id, StoryView.viewer_id]
+        )
         .returning(StoryView.id)
     )
     count = view_count(db, story_id)
-    db.commit()
     if view_id is not None:
         await manager.send(
             story.author_id,
@@ -282,7 +291,9 @@ async def view(
                 "viewer": user_dict(user),
                 "view_count": count,
             },
+            db=db,
         )
+    db.commit()
     return {"viewed": True}
 
 
@@ -314,11 +325,12 @@ async def delete_story(
         except (BotoCoreError, ClientError):
             raise HTTPException(503, "Story media storage is unavailable") from None
     db.delete(story)
-    db.commit()
     await manager.broadcast(
         recipients,
         {"type": "story:deleted", "story_id": story_id, "author_id": user.id},
+        db=db,
     )
+    db.commit()
     return {"deleted": True}
 
 
@@ -373,11 +385,11 @@ async def reply(
         MessageReceipt(
             message_id=msg.id,
             user_id=story.author_id,
-            status="delivered" if manager.sockets(story.author_id) else "sent",
+            status="delivered" if manager.sockets(story.author_id, db) else "sent",
         )
     )
     chat.updated_at = now()
-    db.commit()
     result = message_dict(db, msg)
-    await manager.broadcast(peer_ids, {"type": "message:new", "message": result})
+    await manager.broadcast(peer_ids, {"type": "message:new", "message": result}, db=db)
+    db.commit()
     return result
