@@ -10,7 +10,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.schemas.encryption import EncryptionEnvelope, validate_ciphertext
+from app.schemas.encryption import EncryptionEnvelope, Signature, validate_ciphertext
 
 
 class Credentials(BaseModel):
@@ -161,6 +161,13 @@ class DemoPhone(BaseModel):
 class DemoOTP(DemoPhone):
     display_name: Name | None = None
     code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class DemoDeviceProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge: str = Field(max_length=2048)
+    signature: Signature
 
 
 class ProfileComplete(BaseModel):

@@ -1,5 +1,8 @@
 from secrets import token_hex
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -10,14 +13,17 @@ from app.core.database import get_db
 from app.core.rate_limit import SlidingWindow, get_limiter
 from app.core.security import (
     decode,
+    digest,
     encode_secret,
     get_current_user,
     matches,
+    sign,
     unauthorized,
 )
-from app.models import RefreshSession, User, now
+from app.models import RefreshSession, User, UserKeyBundle, now
 from app.schemas import (
     Credentials,
+    DemoDeviceProof,
     DemoOTP,
     DemoPhone,
     OTPRequest,
@@ -30,6 +36,7 @@ from app.schemas import (
     RefreshRequest,
     Registration,
 )
+from app.schemas.encryption import canonical_base64
 from app.services import challenges, sessions
 from app.services.otp_delivery import OTPDeliveryService, get_otp_delivery
 
@@ -66,15 +73,22 @@ def request_demo_otp(
         raise HTTPException(404, "Demo sign-in is unavailable")
     limits.check(request, "request-demo-otp", 10)
     existing = demo_account(db, body.phone_number)
-    if (existing and not local_demo_login(request)) or db.scalar(
-        select(User.id).where(User.phone_number == body.phone_number)
-    ):
+    if db.scalar(select(User.id).where(User.phone_number == body.phone_number)):
         raise HTTPException(
             409,
             {
                 "code": "PHONE_ALREADY_EXISTS",
                 "message": "This phone number already has an account.",
             },
+        )
+    if (
+        existing
+        and not local_demo_login(request)
+        and not db.get(UserKeyBundle, existing.id)
+    ):
+        raise HTTPException(
+            409,
+            "This account has no registered browser key. Use an existing signed-in browser to finish setting up encryption.",
         )
     challenges.challenge(db, "demo:" + body.phone_number, "123456")
     return {"requires_profile": existing is None}
@@ -93,9 +107,28 @@ def demo_otp(
     limits.check(request, "demo-otp", 12)
     challenges.consume(db, "demo:" + body.phone_number, body.code)
     returning = demo_account(db, body.phone_number)
-    if returning and local_demo_login(request):
+    if returning:
         response.status_code = 200
-        return challenges.finish_login(db, returning, request)
+        if local_demo_login(request):
+            return challenges.finish_login(db, returning, request)
+        returning = sessions.lock_user(db, returning.id)
+        if returning is None:
+            raise unauthorized()
+        bundle = db.get(UserKeyBundle, returning.id)
+        if bundle is None:
+            raise HTTPException(409, "This account has no registered browser key.")
+        token = sign(
+            returning.id,
+            "demo-device",
+            returning.token_version,
+            device_key=digest(bundle.signing_public_key),
+        )
+        challenges.challenge(db, "demo-device:" + returning.id, token)
+        return {
+            "requires_device_proof": True,
+            "device_challenge": token,
+            "user_id": returning.id,
+        }
     existing = (
         select(User.id)
         .where(
@@ -130,6 +163,48 @@ def demo_otp(
             raise duplicate from None
         raise
     return sessions.issue(db, user, request)
+
+
+@router.post("/demo-device")
+def demo_device(
+    body: DemoDeviceProof,
+    request: Request,
+    db: Session = Depends(get_db),
+    limits: SlidingWindow = Depends(get_limiter),
+):
+    if settings.otp_provider != "demo":
+        raise HTTPException(404, "Demo sign-in is unavailable")
+    limits.check(request, "demo-device", 15)
+    claims = decode(body.challenge, "demo-device")
+    user = sessions.lock_user(db, claims["sub"])
+    bundle = db.get(UserKeyBundle, claims["sub"])
+    if (
+        user is None
+        or user.auth_kind != "demo"
+        or user.token_version != claims["tv"]
+        or bundle is None
+        or digest(bundle.signing_public_key) != claims.get("device_key")
+    ):
+        raise unauthorized()
+    try:
+        key = ec.EllipticCurvePublicKey.from_encoded_point(
+            ec.SECP256R1(), canonical_base64(bundle.signing_public_key)
+        )
+        signature = canonical_base64(body.signature)
+        der = utils.encode_dss_signature(
+            int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big")
+        )
+        key.verify(
+            der,
+            ("signal-clone-demo-device-v1\0" + body.challenge).encode("ascii"),
+            ec.ECDSA(hashes.SHA256()),
+        )
+    except (ValueError, InvalidSignature):
+        raise HTTPException(
+            401, "Sign in from the browser that holds this account's key."
+        ) from None
+    challenges.consume(db, "demo-device:" + user.id, body.challenge)
+    return challenges.finish_login(db, user, request)
 
 
 @router.post("/request-otp")

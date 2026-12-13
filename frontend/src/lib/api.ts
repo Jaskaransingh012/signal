@@ -24,6 +24,12 @@ export type LoginResult =
   | { requires_pin: true; pin_challenge_token: string }
   | { requires_profile: true; profile_token: string };
 
+export type DemoDeviceChallenge = {
+  requires_device_proof: true;
+  device_challenge: string;
+  user_id: string;
+};
+
 const auth = useAuthStore.getState;
 const post = (data: unknown): RequestInit => ({
   method: "POST",
@@ -198,11 +204,13 @@ export const api = {
     display_name: string | undefined,
     code: string,
   ) =>
-    publicRequest<LoginResult>("demo-otp", {
+    publicRequest<LoginResult | DemoDeviceChallenge>("demo-otp", {
       phone_number,
       display_name,
       code,
     }),
+  verifyDemoDevice: (challenge: string, signature: string) =>
+    publicRequest<LoginResult>("demo-device", { challenge, signature }),
   otp: (identifier: string, mode?: "login" | "register") =>
     publicRequest<{ expires_in_seconds: number; message: string }>(
       "request-otp",

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, MessageCircle, ShieldCheck } from "lucide-react";
 import { api, type LoginResult } from "@/lib/api";
+import { signDemoDeviceChallenge } from "@/lib/crypto/demoDevice";
 import { useAuthStore } from "@/store/useAuthStore";
 
 type Step =
@@ -206,14 +207,20 @@ export function AuthScreen() {
           return sendDemo();
         case "code":
           return finish(await api.verify(id, code));
-        case "demo":
-          return finish(
-            await api.demoOtp(
-              demoPhone,
-              demoProfile ? name.trim() : undefined,
-              code,
-            ),
+        case "demo": {
+          const result = await api.demoOtp(
+            demoPhone,
+            demoProfile ? name.trim() : undefined,
+            code,
           );
+          if ("requires_device_proof" in result) {
+            const signature = await signDemoDeviceChallenge(result);
+            return finish(
+              await api.verifyDemoDevice(result.device_challenge, signature),
+            );
+          }
+          return finish(result);
+        }
         case "pin":
           return finish(await api.verifyPin(token, pin));
         case "profile":
@@ -482,7 +489,8 @@ export function AuthScreen() {
           </button>
         )}
         <p className="text-center text-xs leading-5 text-slate-500">
-          New messages sent with browser encryption are protected on your device. Stories are shared with the audience you select.
+          New messages sent with browser encryption are protected on your
+          device. Stories are shared with the audience you select.
         </p>
       </form>
     </main>
