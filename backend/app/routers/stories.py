@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
-from app.core.config import settings
+from app.core.config import STORY_S3_PREFIX, settings
 from app.core.database import get_db
 from app.core.rate_limit import get_limiter
 from app.core.security import get_current_user
@@ -134,7 +134,9 @@ async def create_story(db, user, body, file):
             staged, _, mime, _, _ = await save(file, body.story_type, story=True)
             stage = target(staged)
             story.mime_type = mime
-            story.storage_key = f"stories/{user.id}/{story.id}{MEDIA_EXTENSIONS[mime]}"
+            story.storage_key = (
+                f"{STORY_S3_PREFIX}/{user.id}/{story.id}{MEDIA_EXTENSIONS[mime]}"
+            )
             storage = get_s3_storage()
             with CancelScope(shield=True), stage.open("rb") as data:
                 await storage.upload_file(story.storage_key, data, mime)

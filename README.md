@@ -155,7 +155,7 @@ This project-specific public-key envelope is incompatible with Signal's protocol
 
 Stories supports text, photos and videos. The backend uses the author's current contact list together with the chosen audience. It independently checks each feed, media, view and reply request. Viewer identities and counts are author-only. Private replies use the direct chat's encryption and include an encrypted snippet when available.
 
-Media requires `MEDIA_STORAGE=s3` and a private bucket with object permissions for `stories/*`. Files use S3 server-side encryption and are streamed through authenticated endpoints with byte-range support. The API stops serving a story at its 24-hour deadline. The expiration worker deletes expired rows, view receipts and S3 objects while the backend is running, retrying failed object deletes. On request-driven infrastructure, physical deletion requires an active invocation or an external scheduled cleanup. Stories themselves use server-side access control.
+Media requires `MEDIA_STORAGE=s3` and a private bucket. The default story prefix is `stories/`. Set `STORY_S3_PREFIX=attachments/stories` when the app has object permissions under `attachments/*`, as on the Vercel project. Files use S3 server-side encryption and are streamed through authenticated endpoints with byte-range support. The API stops serving a story at its 24-hour deadline. The expiration worker deletes expired rows, view receipts and S3 objects while the backend is running, retrying failed object deletes. On request-driven infrastructure, physical deletion requires an active invocation or an external scheduled cleanup. Stories themselves use server-side access control.
 
 ## Verification
 

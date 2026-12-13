@@ -246,3 +246,7 @@ MAX_VOICE_BYTES = 10 * 1024 * 1024
 MAX_GROUP_CALL_PARTICIPANTS = int(os.getenv("MAX_GROUP_CALL_PARTICIPANTS", "6"))
 if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 6:
     raise RuntimeError("MAX_GROUP_CALL_PARTICIPANTS must be between 1 and 6")
+
+STORY_S3_PREFIX = os.getenv("STORY_S3_PREFIX", "stories")
+if STORY_S3_PREFIX not in {"stories", "attachments/stories"}:
+    raise RuntimeError("Invalid STORY_S3_PREFIX")
