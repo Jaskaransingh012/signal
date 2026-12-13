@@ -21,37 +21,31 @@ export function AddContactModal({
   const [nickname, setNickname] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savedContact, setSavedContact] = useState<User | null>(null);
   const search = useUserSearch(query);
 
   async function add(result?: User) {
     if (busy || (!result && !query.trim())) return;
     setBusy(true);
     setError("");
+    let contact = result?.is_contact ? result : savedContact;
+    if (result && contact?.id !== result.id) contact = null;
     try {
-      const contact = result?.is_contact
-        ? result
-        : await api.addContact({
-            ...(result ? { user_id: result.id } : { identifier: query.trim() }),
-            nickname: nickname.trim() || undefined,
-          });
-      if (!result?.is_contact)
+      if (!contact) {
+        contact = await api.addContact({
+          ...(result ? { user_id: result.id } : { identifier: query.trim() }),
+          nickname: nickname.trim() || undefined,
+        });
         useChatStore
           .getState()
           .setToast(`${contact.display_name} added to contacts.`);
-      try {
-        onOpen(await api.direct(contact.id));
-      } catch (openError) {
-        useChatStore
-          .getState()
-          .setToast(
-            result?.is_contact
-              ? (openError as Error).message
-              : "Contact saved. The chat could not be opened.",
-          );
+        setSavedContact(contact);
       }
+      onOpen(await api.direct(contact.id));
       onClose();
-    } catch (addError) {
-      setError((addError as Error).message);
+    } catch (failure) {
+      const detail = (failure as Error).message;
+      setError(contact ? `Contact saved. Could not open chat. ${detail}` : detail);
     } finally {
       setBusy(false);
     }
@@ -60,7 +54,7 @@ export function AddContactModal({
   return (
     <Modal title="Add contact" onClose={onClose}>
       <p className="mb-4 text-sm text-[#666]">
-        Find someone by phone number or username.
+        Enter a phone number with its country code, or a username.
       </p>
       <form
         onSubmit={(event) => {
@@ -78,6 +72,7 @@ export function AddContactModal({
             onChange={(event) => {
               setQuery(event.target.value);
               setError("");
+              setSavedContact(null);
             }}
             placeholder={lookupPlaceholder}
             className="mt-1 w-full rounded-xl border border-[#ddd] px-3 py-2.5 outline-none focus:border-[#2C6BED]"
@@ -131,7 +126,7 @@ export function AddContactModal({
           disabled={busy || !query.trim()}
           className="mt-3 w-full rounded-full bg-[#2C6BED] py-2.5 text-sm font-semibold text-white hover:bg-[#2359bd] disabled:opacity-50"
         >
-          Add Contact
+          {savedContact ? "Open chat" : "Add Contact"}
         </button>
       </form>
     </Modal>

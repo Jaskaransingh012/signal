@@ -56,7 +56,7 @@ async function demoLogin(page: Page, identifier: string) {
   await enterDeliveredCode(page, fixtures[identifier] ?? identifier);
   expect((await enrollment).ok()).toBe(true);
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
-  await expect(page.getByText("Reconnecting...")).toHaveCount(0);
+  await expect(page.getByText("Live updates disconnected. Reconnecting…")).toHaveCount(0);
 }
 
 test("live reactions, quoted replies, timers and layered shortcuts", async ({
@@ -720,22 +720,66 @@ voiceTest(
   },
 );
 
-test("add a contact by formatted phone immediately and show it as saved", async ({
+test("add and open a contact by phone while live chat is disconnected", async ({
   page,
 }) => {
+  await page.route("**/api/auth/ws-ticket", (route) => route.abort());
+  let listFetched!: () => void;
+  const initialList = new Promise<void>((resolve) => {
+    listFetched = resolve;
+  });
+  let releaseList!: () => void;
+  const delayList = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+  await page.route(
+    "**/api/conversations",
+    async (route) => {
+      const response = await route.fetch();
+      listFetched();
+      await delayList;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+
   await page.goto("/");
   await enterDeliveredCode(page, "lookup-browser@example.test");
   await page.getByLabel("Display name").fill("Lookup Tester");
+  await page.getByLabel("Username").fill("lookup_tester");
   await page.getByText("Finish setup").click();
+  await page.getByLabel("Signal PIN", { exact: true }).fill("4938");
+  await page.getByLabel("Confirm PIN").fill("4938");
+  await page.getByRole("button", { name: "Create PIN", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
+  await initialList;
 
   await page.getByTitle("Add contact").click();
   const dialog = page.getByRole("dialog", { name: "Add contact" });
   await dialog.getByLabel("Nickname").fill("Bobby");
   const lookup = dialog.getByLabel("Phone or username");
-  await lookup.fill("+1 (555) 010-2");
+  await lookup.fill("00 1 (555) 010-2");
+  await page.route(
+    "**/api/conversations/direct",
+    (route) => route.fulfill({
+      status: 503,
+      headers: { "Access-Control-Allow-Origin": new URL(page.url()).origin },
+      json: { detail: "Temporarily unavailable" },
+    }),
+    { times: 1 },
+  );
+  await lookup.press("Enter");
+  await expect(dialog.getByRole("alert")).toContainText("Could not open chat. Temporarily unavailable");
+  const history = page.waitForResponse((response) =>
+    /\/api\/conversations\/[^/]+\/messages$/.test(response.url()) && response.ok(),
+  );
   await lookup.press("Enter");
   await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Bob Rivera" })).toBeVisible();
+  await history;
+  const list = page.waitForResponse("**/api/conversations");
+  releaseList();
+  await list;
   await expect(page.getByRole("heading", { name: "Bob Rivera" })).toBeVisible();
 
   await page.getByTitle("Add contact").click();

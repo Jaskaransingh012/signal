@@ -42,7 +42,8 @@ type State = {
   expireMessages: (chatId: string, ids: string[]) => void;
   setConversations: (
     chats: Conversation[],
-    before?: Record<string, GroupChange>,
+    before: Record<string, GroupChange>,
+    previousIds: ReadonlySet<string>,
   ) => void;
   syncGroup: (chat: GroupSnapshot) => void;
   removeGroup: (id: string, updatedAt: string) => void;
@@ -126,7 +127,7 @@ export const useChatStore = create<State>((set) => ({
         }),
       };
     }),
-  setConversations: (chats, before) =>
+  setConversations: (chats, before, previousIds) =>
     set((s) => {
       const next = new Map(
         chats
@@ -148,11 +149,14 @@ export const useChatStore = create<State>((set) => ({
       for (const chat of s.conversations) {
         const change = s.groupChanges[chat.id];
         const incoming = next.get(chat.id);
+        // A direct chat may have opened after the list request started.
+        if (chat.type === "direct" && !incoming && !previousIds.has(chat.id))
+          next.set(chat.id, chat);
         if (
           change &&
           !change.removed &&
           ((incoming && later(change.updatedAt, incoming.updated_at)) ||
-            (!incoming && before && before[chat.id] !== change))
+            (!incoming && before[chat.id] !== change))
         )
           next.set(chat.id, chat);
       }

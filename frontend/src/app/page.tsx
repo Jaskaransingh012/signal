@@ -123,8 +123,10 @@ export default function Home() {
     return () => clearInterval(update);
   }, [user?.id]);
   useEffect(() => {
-    if (!user || connection !== "connected") return;
+    if (!user) return;
     let disposed = false;
+    const { conversations, groupChanges } = useChatStore.getState();
+    const previousIds = new Set(conversations.map((chat) => chat.id));
     const groupsBeforeRequest = useCallStore.getState().activeGroupCalls;
     api
       .conversations()
@@ -133,7 +135,7 @@ export default function Home() {
           raw.map((chat) => presentConversation(chat, user.id)),
         );
         if (disposed) return;
-        state.setConversations(cs, state.groupChanges);
+        state.setConversations(cs, groupChanges, previousIds);
         const callState = useCallStore.getState();
         for (const chat of cs) {
           if (chat.active_call) callState.syncGroupCall(chat.active_call);
@@ -146,13 +148,16 @@ export default function Home() {
         if (!useChatStore.getState().activeId && cs[0])
           state.setActive(useChatStore.getState().conversations[0]?.id ?? null);
       })
-      .catch(() => state.setToast("Could not load conversations"));
+      .catch(() => {
+        if (!disposed)
+          state.setToast("Could not load conversations. Try reloading.");
+      });
     return () => {
       disposed = true;
     };
   }, [user?.id, connection]);
   useEffect(() => {
-    if (!activeId || !user || connection !== "connected") return;
+    if (!activeId || !user) return;
     let disposed = false;
     api
       .messages(activeId)
@@ -228,20 +233,34 @@ export default function Home() {
         state.setToast("Logout failed. Try again.");
     }
   };
-  const openChat = (chat: Conversation) => {
-    if (!user) return;
-    void presentConversation(chat, user.id).then((ready) => {
-      if (useAuthStore.getState().user?.id !== user.id) return;
-      state.updateConversation(ready);
-      state.setActive(ready.id);
-      setTab("chats");
-    });
-  };
   const select = (id: string) => {
     state.setActive(id);
     setSearchText("");
     setInfo(false);
     setSearch(false);
+  };
+  const openChat = (chat: Conversation) => {
+    if (!user) return;
+    const opening = chat.last_message?.is_encrypted
+      ? { ...chat, last_message: null }
+      : chat;
+    state.updateConversation(opening);
+    select(chat.id);
+    setTab("chats");
+    if (opening === chat) return;
+    void presentConversation(chat, user.id)
+      .then((ready) => {
+        if (
+          useAuthStore.getState().user?.id === user.id &&
+          useChatStore.getState().conversations.find((item) => item.id === chat.id) ===
+            opening
+        )
+          state.updateConversation(ready);
+      })
+      .catch(() => {
+        if (useAuthStore.getState().user?.id === user.id)
+          state.setToast("Could not load the conversation preview.");
+      });
   };
   useKeyboardShortcuts(!!user && !loading, {
     search: () => {
@@ -537,7 +556,7 @@ export default function Home() {
           )}
           {connection === "reconnecting" && (
             <div className="bg-[#fff3d6] px-4 py-1 text-center text-xs text-[#775500]">
-              Reconnecting...
+              Live updates disconnected. Reconnecting…
             </div>
           )}
           {active ? (

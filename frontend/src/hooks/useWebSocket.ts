@@ -82,14 +82,25 @@ export function useWebSocket(
       try {
         ticket = (await api.ticket()).ticket;
       } catch {
+        if (!disposed && retry === 0)
+          console.warn("Could not obtain a live chat connection ticket.");
         reconnect();
         return;
       }
       if (disposed || useAuthStore.getState().user?.id !== user.id) return;
 
-      const url = socketUrl(window.location.origin);
-
-      const ws = new WebSocket(url, ["signal", `ticket.${ticket}`]);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(socketUrl(window.location.origin), [
+          "signal",
+          `ticket.${ticket}`,
+        ]);
+      } catch {
+        if (retry === 0)
+          console.warn("Could not start the live chat connection.");
+        reconnect();
+        return;
+      }
       socket.current = ws;
       ws.onopen = () => {
         if (disposed) return;
@@ -262,6 +273,7 @@ export function useWebSocket(
           if (state.groupChanges[msg.conversation_id]?.removed) return;
           state.addMessage(msg);
           if (!state.conversations.some((c) => c.id === msg.conversation_id)) {
+            const previousIds = new Set(state.conversations.map((chat) => chat.id));
             api
               .conversations()
               .then(async (cs) => {
@@ -269,7 +281,7 @@ export function useWebSocket(
                   cs.map((chat) => presentConversation(chat, user.id)),
                 );
                 if (!disposed)
-                  state.setConversations(ready, state.groupChanges);
+                  state.setConversations(ready, state.groupChanges, previousIds);
               })
               .catch(() => {
                 if (!disposed) state.setToast("Could not sync chats");
@@ -334,6 +346,8 @@ export function useWebSocket(
             useAuthStore.getState().clear(true);
           return;
         }
+        if (retry === 0)
+          console.warn(`Live chat connection closed (code ${e.code}). Reconnecting.`);
         reconnect();
       };
     };

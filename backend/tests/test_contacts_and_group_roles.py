@@ -37,6 +37,7 @@ def clear_contacts(owner_id, ids):
     [
         {"identifier": "+15550102"},
         {"identifier": "+1 (555) 010-2"},
+        {"identifier": "00 1 (555) 010-2"},
         {"phone_number": "15550102"},
         {"identifier": "555-0102"},
         {"identifier": "bob"},
@@ -70,6 +71,30 @@ def test_add_contact_by_phone_or_username(client, lookup):
     duplicate = client.post("/api/contacts", headers=alice, json={"user_id": bob_id})
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"] == "This user is already in your contacts."
+
+
+def test_contact_opens_chat_by_returned_user_id(client):
+    alice, bob, elena = (auth(client, name) for name in ("alice", "bob", "elena"))
+    bob_id = me(client, bob)
+    clear_contacts(me(client, alice), [bob_id])
+    contact = client.post(
+        "/api/contacts", headers=alice, json={"identifier": "00 1 (555) 010-2"}
+    )
+    assert contact.status_code == 201, contact.text
+    assert contact.json()["id"] == bob_id
+    direct = client.post(
+        "/api/conversations/direct", headers=alice, json={"user_id": bob_id}
+    )
+    assert direct.status_code == 200, direct.text
+    chat_id = direct.json()["id"]
+    reverse = client.post(
+        "/api/conversations/direct", headers=bob, json={"user_id": me(client, alice)}
+    )
+    assert reverse.status_code == 200 and reverse.json()["id"] == chat_id
+    messages_url = f"/api/conversations/{chat_id}/messages"
+    assert client.get(messages_url, headers=alice).status_code == 200
+    assert client.get(messages_url, headers=elena).status_code == 403
+    assert client.get(messages_url).status_code == 401
 
 
 def test_search_and_contact_errors(client):

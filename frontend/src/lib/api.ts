@@ -69,7 +69,7 @@ async function read<T>(response: Response): Promise<T> {
         ? detail
         : typeof detail?.message === "string"
           ? detail.message
-          : "Request failed";
+          : `Request failed (HTTP ${response.status})`;
     throw new Error(
       message +
         (typeof detail?.remaining_attempts === "number" &&

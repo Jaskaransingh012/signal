@@ -19,6 +19,8 @@ def normalize_username(raw: str) -> str:
 
 def phone_identifier(raw: str) -> str | None:
     phone = normalize_phone(raw)
+    if phone.startswith("00"):
+        phone = "+" + phone[2:]
     return phone if re.fullmatch(r"\+?[0-9]{7,15}", phone) else None
 
 
