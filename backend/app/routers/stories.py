@@ -9,7 +9,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
@@ -265,22 +265,15 @@ async def view(
     story = accessible(db, story_id, user.id)
     if user.id == story.author_id:
         return {"viewed": False}
-    created = False
-    try:
-        with db.begin_nested():
-            db.add(StoryView(story_id=story.id, viewer_id=user.id))
-            db.flush()
-            created = True
-    except IntegrityError:
-        if not db.scalar(
-            select(StoryView.id).where(
-                StoryView.story_id == story_id, StoryView.viewer_id == user.id
-            )
-        ):
-            raise
+    view_id = db.scalar(
+        sqlite_insert(StoryView)
+        .values(story_id=story.id, viewer_id=user.id)
+        .on_conflict_do_nothing(index_elements=[StoryView.story_id, StoryView.viewer_id])
+        .returning(StoryView.id)
+    )
     count = view_count(db, story_id)
     db.commit()
-    if created:
+    if view_id is not None:
         await manager.send(
             story.author_id,
             {
