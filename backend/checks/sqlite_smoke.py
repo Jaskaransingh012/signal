@@ -39,6 +39,7 @@ def main():
             "status": "ok",
             "db": "ok",
             "storage": "ok",
+            "missing_tables": [],
         }
         with SessionLocal() as db:
             assert db.scalar(select(func.count()).select_from(User)) == 0

@@ -122,7 +122,7 @@ def demo_otp(
             raise unauthorized()
         bundle = db.get(UserKeyBundle, returning.id)
         if body.use_pin or (
-            bundle is None and returning.pin_hash and not local_demo_login(request)
+            returning.pin_hash and (body.use_pin is not False or bundle is None)
         ):
             if not returning.pin_hash:
                 raise HTTPException(

@@ -1,4 +1,5 @@
 import { request } from "@/lib/api";
+import { useChatStore } from "@/store/useChatStore";
 import { useAuthStore } from "@/store/useAuthStore";
 import {
   getKeyRecord,
@@ -181,12 +182,24 @@ export function ensureKeys(userId: string) {
         one_time_pre_keys: publicKeys,
       }),
     });
-    return created
-      ? updateKeyRecord<BrowserKeys>(privateRecord(userId), (before) => ({
-          ...before!,
-          publishPending: false,
-        }))
-      : keys;
+    if (!created) return keys;
+    const ready = await updateKeyRecord<BrowserKeys>(
+      privateRecord(userId),
+      (before) => ({
+        ...before!,
+        publishPending: false,
+      }),
+    );
+    if (
+      published &&
+      published.identity_public_key !== identity &&
+      useAuthStore.getState().user?.id === userId
+    ) {
+      useChatStore
+        .getState()
+        .setToast("New device encryption keys initialized.");
+    }
+    return ready;
   };
   const promise = (async () =>
     navigator.locks

@@ -161,7 +161,7 @@ class DemoPhone(BaseModel):
 class DemoOTP(DemoPhone):
     username: str | None = Field(default=None, pattern=r"^[a-z0-9_]{3,32}$")
     display_name: Name | None = None
-    use_pin: bool = False
+    use_pin: bool | None = None
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 

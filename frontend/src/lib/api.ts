@@ -207,19 +207,12 @@ export const api = {
         phone_number,
       },
     ),
-  demoOtp: (
-    phone_number: string,
-    display_name: string | undefined,
-    code: string,
-    use_pin = false,
-  ) =>
+  demoOtp: (phone_number: string, code: string) =>
     publicRequest<LoginResult | DemoDeviceChallenge | DemoPINChallenge>(
       "demo-otp",
       {
         phone_number,
-        display_name,
         code,
-        use_pin,
       },
     ),
   verifyDemoDevice: (challenge: string, signature: string) =>

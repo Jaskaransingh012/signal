@@ -8,7 +8,7 @@ export async function signDemoDeviceChallenge({
   const keys = await getKeyRecord<BrowserKeys>("account:" + user_id);
   if (!keys || !window.crypto.subtle) {
     throw new Error(
-      "Use the browser where you previously signed in. This browser does not have your account key.",
+      "This older account has no Signal PIN. Set one from an existing signed-in session or the browser where you registered.",
     );
   }
   const payload = new TextEncoder().encode(

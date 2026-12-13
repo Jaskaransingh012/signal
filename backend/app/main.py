@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text, update
+from sqlalchemy import inspect, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -20,7 +20,12 @@ from app.core.config import (
     UPLOAD_DIR,
     settings,
 )
-from app.core.database import SessionLocal, engine, initialize_sqlite_schema
+from app.core.database import (
+    SessionLocal,
+    engine,
+    ensure_database_schema,
+    missing_database_tables,
+)
 from app.core.group_call_schema import ensure_sqlite_call_schema
 from app.core.logging import configure_logs, request_id_context
 from app.core.message_schema import ensure_sqlite_message_schema
@@ -45,9 +50,13 @@ from app.services.storage_service import get_s3_storage
 async def lifespan(_: FastAPI):
     configure_logs()
     if not PRODUCTION and engine.dialect.driver == "pysqlite":
-        await run_in_threadpool(ensure_sqlite_call_schema, engine)
-        await run_in_threadpool(ensure_sqlite_message_schema, engine)
-    await run_in_threadpool(initialize_sqlite_schema)
+        versioned = await run_in_threadpool(
+            inspect(engine).has_table, "alembic_version"
+        )
+        if not versioned:
+            await run_in_threadpool(ensure_sqlite_call_schema, engine)
+            await run_in_threadpool(ensure_sqlite_message_schema, engine)
+    await run_in_threadpool(ensure_database_schema, engine)
     if not PRODUCTION or settings.media_storage in {"database", "s3"}:
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not storage_ready():
@@ -188,10 +197,12 @@ def storage_ready() -> bool:
 @app.get("/health")
 @app.get("/ready")
 def health():
+    missing = None
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-        db = "ok"
+            missing = missing_database_tables(connection)
+        db = "missing_tables" if missing else "ok"
     except SQLAlchemyError:
         db = "unavailable"
     disk_ready = storage_ready()
@@ -199,7 +210,12 @@ def health():
     storage = "ok" if disk_ready and remote_ready else "unavailable"
     ready = db == storage == "ok"
     return JSONResponse(
-        {"status": "ok" if ready else "degraded", "db": db, "storage": storage},
+        {
+            "status": "ok" if ready else "degraded",
+            "db": db,
+            "storage": storage,
+            "missing_tables": missing,
+        },
         status_code=200 if ready else 503,
     )
 

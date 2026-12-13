@@ -77,7 +77,7 @@ with TestClient(app) as client, SessionLocal() as db:
         assert client.get(path).status_code == 404
     response = client.get('/health')
     assert response.status_code == 200
-    assert response.json() == {'status': 'ok', 'db': 'ok', 'storage': 'ok'}
+    assert response.json() == {'status': 'ok', 'db': 'ok', 'storage': 'ok', 'missing_tables': []}
     assert response.headers['strict-transport-security'] == 'max-age=31536000; includeSubDomains'
     assert response.headers['permissions-policy'] == 'camera=(self), microphone=(self), geolocation=()'
 with TestClient(app) as client:

@@ -1,8 +1,10 @@
+import logging
 from collections.abc import Generator
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, event, inspect
+from sqlalchemy import create_engine, event, inspect, select
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import BACKEND, DATABASE_URL, settings
@@ -44,16 +46,62 @@ class Base(DeclarativeBase):
     pass
 
 
-def initialize_sqlite_schema() -> None:
-    with engine.begin() as connection:
-        # Serialize schema initialization across concurrent startup processes.
+logger = logging.getLogger(__name__)
+
+
+def missing_database_tables(connection: Connection) -> list[str]:
+    from app import models  # noqa: F401 - register all model metadata
+
+    return sorted(
+        set(Base.metadata.tables) - set(inspect(connection).get_table_names())
+    )
+
+
+def repair_orphans(connection: Connection) -> None:
+    # Dropping a parent with foreign-key enforcement disabled can strand
+    # descendants. Defer checks until the entire graph has been repaired.
+    connection.exec_driver_sql("PRAGMA defer_foreign_keys=ON")
+    for _ in range(len(Base.metadata.tables)):
+        if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is None:
+            return
+        for child in reversed(Base.metadata.sorted_tables):
+            for foreign in child.foreign_key_constraints:
+                parent = foreign.referred_table.alias()
+                missing_parent = ~(
+                    select(1)
+                    .select_from(parent)
+                    .where(
+                        *(
+                            parent.c[item.column.key] == item.parent
+                            for item in foreign.elements
+                        )
+                    )
+                    .correlate(child)
+                    .exists()
+                )
+                orphan = [item.parent.is_not(None) for item in foreign.elements]
+                if (foreign.ondelete or "").upper() == "SET NULL":
+                    statement = child.update().values(
+                        {item.parent: None for item in foreign.elements}
+                    )
+                else:
+                    statement = child.delete()
+                connection.execute(statement.where(*orphan, missing_parent))
+    if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+        raise RuntimeError("Database recovery could not reconcile foreign keys")
+
+
+def ensure_database_schema(target: Engine) -> None:
+    from app import models  # noqa: F401 - register all model metadata
+
+    with target.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         tables = set(inspect(connection).get_table_names())
         config = Config(str(BACKEND / "alembic.ini"))
         config.attributes["connection"] = connection
         if "alembic_version" in tables:
             command.upgrade(config, "head")
-        elif tables and engine.dialect.driver == "libsql":
+        elif tables and target.dialect.driver == "libsql":
             raise RuntimeError("Cloud database has an unversioned schema")
         elif "messages" in tables:
             columns = {
@@ -68,9 +116,28 @@ def initialize_sqlite_schema() -> None:
                     connection.exec_driver_sql(
                         f"ALTER TABLE messages ADD COLUMN {column} {declaration}"
                     )
+        missing = missing_database_tables(connection)
+        if missing and tables:
+            logger.warning("Recreating missing database tables: %s", ", ".join(missing))
         Base.metadata.create_all(bind=connection)
+        remaining = missing_database_tables(connection)
+        if remaining:
+            raise RuntimeError(
+                "Database schema is missing tables: " + ", ".join(remaining)
+            )
+        if (
+            tables
+            and connection.exec_driver_sql("PRAGMA foreign_key_check").first()
+            is not None
+        ):
+            logger.warning("Repairing orphaned database references")
+            repair_orphans(connection)
         if not tables:
             command.stamp(config, "head")
+
+
+def initialize_sqlite_schema() -> None:
+    ensure_database_schema(engine)
 
 
 def get_db() -> Generator[Session, None, None]:

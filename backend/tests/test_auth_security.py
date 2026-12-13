@@ -164,7 +164,7 @@ def test_demo_device_sign_in_reopens_expired_account(client, monkeypatch):
         "requires_profile": False,
         "pin_available": True,
     }
-    entered = client.post(path, json=submitted)
+    entered = client.post(path, json={**submitted, "use_pin": False})
     assert entered.status_code == 200
     challenge = entered.json()
     assert challenge["user_id"] == account
@@ -218,7 +218,7 @@ def test_demo_pin_opens_same_account_without_the_browser_key(client, monkeypatch
     def begin():
         status = client.post(path + "/request", json=phone)
         assert status.status_code == 200, status.text
-        reply = client.post(path, json={**code, "use_pin": True})
+        reply = client.post(path, json=code)
         assert reply.status_code == 200, reply.text
         bundle = reply.json()
         assert bundle["requires_demo_pin"] is True

@@ -137,8 +137,6 @@ export function AuthScreen() {
     [deadline, setDeadline] = useState(0),
     [clock, setClock] = useState(0),
     [expired, setExpired] = useState(false);
-  const [demoPinAvailable, setDemoPinAvailable] = useState(false);
-  const [useDemoPin, setUseDemoPin] = useState(false);
   const [phoneMode, setPhoneMode] = useState<
     "login" | "register" | undefined
   >();
@@ -188,9 +186,7 @@ export function AuthScreen() {
     change("code");
   }
   async function sendDemo() {
-    const result = await api.requestDemoOtp(demoPhone);
-    setDemoPinAvailable(!!result.pin_available);
-    setUseDemoPin(!!result.pin_available);
+    await api.requestDemoOtp(demoPhone);
     change("demo");
   }
   function finish(result: LoginResult) {
@@ -214,12 +210,7 @@ export function AuthScreen() {
         case "code":
           return finish(await api.verify(id, code));
         case "demo": {
-          const result = await api.demoOtp(
-            demoPhone,
-            undefined,
-            code,
-            useDemoPin,
-          );
+          const result = await api.demoOtp(demoPhone, code);
           if ("requires_demo_pin" in result) {
             setToken(result.demo_pin_challenge);
             change("demo-pin");
@@ -417,16 +408,6 @@ export function AuthScreen() {
               Enter the demo code <strong>123456</strong>.
             </p>
             <CodeInput value={code} onChange={setCode} />
-            {demoPinAvailable && (
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={!useDemoPin}
-                  onChange={(event) => setUseDemoPin(!event.target.checked)}
-                />
-                Use this browser’s saved key
-              </label>
-            )}
             <button
               type="button"
               disabled={busy}
