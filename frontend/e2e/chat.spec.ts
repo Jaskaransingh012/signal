@@ -486,7 +486,7 @@ voiceTest(
       const {
         attachments: [attachment],
       } = await response.json();
-      expect(attachment.mime_type).toBe("application/octet-stream");
+      expect(attachment.mime_type).toMatch(/^audio\/(webm|ogg|mp4|wav|mpeg)$/);
 
       const play = recipient.getByTitle("Play voice note").last();
       await expect(play).toBeEnabled();
