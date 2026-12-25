@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-const http = process.env.NEXT_PUBLIC_REALTIME_TRANSPORT === "http";
+const http = process.env.SIGNAL_E2E_SPLIT_WORKERS === "1";
 const frontendPort = http ? 3237 : 3137;
 const apiPort = http ? 8237 : 8137;
 const origin = `http://127.0.0.1:${frontendPort}`;
@@ -25,8 +25,8 @@ const backendEnv = {
 
 export default defineConfig({
   testDir: "./e2e",
-  grep: http ? /production HTTP transport/ : undefined,
-  grepInvert: http ? undefined : /production HTTP transport/,
+  grep: http ? /split WebSocket transport/ : undefined,
+  grepInvert: http ? undefined : /split WebSocket transport/,
   // The test server and browser identities are shared by the seeded accounts.
   workers: 1,
   timeout: 60000,
@@ -54,7 +54,6 @@ export default defineConfig({
       env: {
         NEXT_PUBLIC_API_URL: api,
         NEXT_PUBLIC_DEMO_OTP: "0",
-        NEXT_PUBLIC_REALTIME_TRANSPORT: http ? "http" : "websocket",
         NEXT_TELEMETRY_DISABLED: "1",
       },
       url: origin,

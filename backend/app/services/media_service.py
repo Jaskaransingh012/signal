@@ -151,7 +151,7 @@ def s3_key(conversation_id: str, name: str) -> str:
 
 
 async def save(
-    upload: UploadFile, requested: str, *, encrypted: bool = False, story: bool = False
+    upload: UploadFile, requested: str, *, story: bool = False
 ) -> tuple[str, str, str, int, str]:
     if requested not in ({"image", "video"} if story else {"image", "file", "voice"}):
         raise HTTPException(400, "Invalid attachment type")
@@ -164,12 +164,7 @@ async def save(
     first = await upload.read(CHUNK)
     if not first:
         raise HTTPException(400, "Empty attachment")
-    if encrypted:
-        if len(first) < 17:
-            raise HTTPException(400, "Invalid encrypted attachment")
-        name, actual_type, mime = "attachment", requested, GENERIC_MIME
-        limit += 16  # AES-GCM authentication tag
-    elif story and requested == "video":
+    if story and requested == "video":
         declared = (upload.content_type or "").split(";", 1)[0].strip().lower()
         if first.startswith(b"\x1a\x45\xdf\xa3") and declared in {
             "",

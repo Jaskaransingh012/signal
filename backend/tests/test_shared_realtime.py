@@ -1,4 +1,3 @@
-import os
 import socket
 import subprocess
 import sys
@@ -15,7 +14,7 @@ from app.core.database import SessionLocal
 from app.models import Message, RealtimeClient, Story, now
 
 from .conftest import auth
-from .test_e2ee_and_stories import b64, bundle, connect_author, user_id
+from .test_e2ee_and_stories import connect_author, user_id
 from .test_voice_calls import ANSWER, ICE, OFFER, conversation
 
 
@@ -114,62 +113,25 @@ class LiveBrowser:
         assert self.transport.delete(self.url, headers=self.headers).status_code == 204
 
 
-def test_message_crosses_processes_as_ciphertext(client, workers):
+def test_message_crosses_processes(client, workers):
     alice, bob, third = (auth(client, name) for name in ("alice", "bob", "elena"))
-    aid, bid = (user_id(client, headers) for headers in (alice, bob))
-    keys = {aid: bundle(), bid: bundle()}
-    for headers, account in [(alice, aid), (bob, bid)]:
-        assert client.put(
-            "/api/keys/bundle", headers=headers, json=keys[account]
-        ).is_success
     chat = conversation(client, alice, "Bob Rivera")
-    cipher = b64(os.urandom(48))
-    envelope = {
-        "version": 1,
-        "sender_identity_key": keys[aid]["identity_public_key"],
-        "sender_signing_key": keys[aid]["signing_public_key"],
-        "sender_ephemeral_key": keys[aid]["signed_pre_key"],
-        "sender_signature": b64(os.urandom(64)),
-        "message_nonce": b64(os.urandom(16)),
-        "iv": b64(os.urandom(12)),
-        "wrapped_keys": {
-            account: {
-                "wrapped_key": b64(os.urandom(48)),
-                "iv": b64(os.urandom(12)),
-                "identity_key": material["identity_public_key"],
-                "opk_id": None,
-            }
-            for account, material in keys.items()
-        },
-    }
     with httpx.Client(timeout=4) as http:
         sender, receiver = [
             LiveBrowser(http, origin, headers)
             for origin, headers in zip(workers, [alice, bob])
         ]
         other = LiveBrowser(http, workers[1], third)
-        sender.send(
-            "message:send",
-            conversation_id=chat,
-            content=cipher,
-            is_encrypted=True,
-            encryption_metadata=envelope,
-        )
+        sender.send("message:send", conversation_id=chat, content="Demo chat")
         sent = sender.receive("message:new")["message"]
-        received = receiver.receive("message:new")["message"]
-        assert received == sent
-        assert (
-            received["content"] == cipher
-            and received["encryption_metadata"] == envelope
-        )
+        assert receiver.receive("message:new")["message"] == sent
         assert not any(event["type"] == "message:new" for event in other.drain())
         assert (
             http.get(receiver.url, headers=third, params={"cursor": 0}).status_code
             == 409
         )
         with SessionLocal() as db:
-            record = db.get(Message, sent["id"])
-            assert record.is_encrypted and record.content == cipher
+            assert db.get(Message, sent["id"]).content == "Demo chat"
 
 
 @pytest.mark.parametrize("mode", ["voice", "video"])

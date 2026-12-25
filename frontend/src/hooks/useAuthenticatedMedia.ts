@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useState } from "react";
-import { decryptAttachment, type AttachmentSecret } from "@/lib/crypto/e2ee";
 import { mediaBlob } from "@/lib/api";
 import { useAuthStore } from "@/store/useAuthStore";
 
@@ -24,7 +23,6 @@ if (typeof window !== "undefined")
   window.addEventListener("auth-cleared", clear);
 export function useAuthenticatedMedia(
   path?: string,
-  decryption?: AttachmentSecret,
 ) {
   const session = useAuthStore((s) => s.session);
   const [state, setState] = useState<{
@@ -56,9 +54,6 @@ export function useAuthenticatedMedia(
     let job = pending.get(key);
     if (!job) {
       job = mediaBlob(path)
-        .then((blob) =>
-          decryption ? decryptAttachment(blob, decryption) : blob,
-        )
         .then((blob) => {
           if (pending.get(key) !== job) throw new Error("Session changed");
           const url = URL.createObjectURL(blob);
@@ -86,7 +81,7 @@ export function useAuthenticatedMedia(
       // The cache owns the URL across mounts and revokes it on sign-out.
       live = false;
     };
-  }, [path, session, decryption]);
+  }, [path, session]);
   const downloadFile = (name: string) => {
     if (!path) return;
     const href = path.startsWith("blob:")

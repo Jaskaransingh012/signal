@@ -1,9 +1,8 @@
-import json
 import unicodedata
 from datetime import timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -25,7 +24,10 @@ TIMER_LABELS = {
 
 
 def visible_message():
-    return or_(Message.expires_at.is_(None), Message.expires_at > now())
+    return and_(
+        Message.is_encrypted.is_(False),
+        or_(Message.expires_at.is_(None), Message.expires_at > now()),
+    )
 
 
 def expired(message: Message) -> bool:
@@ -95,15 +97,9 @@ def message_details(db: Session, messages) -> dict:
                     "id": message.id,
                     "sender_id": message.sender_id,
                     "sender_name": name,
-                    "content": message.content
-                    if message.is_encrypted
-                    else (
-                        message.content[:240] if message.message_type != "call" else ""
-                    ),
-                    "is_encrypted": message.is_encrypted,
-                    "encryption_metadata": json.loads(message.encryption_metadata)
-                    if message.encryption_metadata
-                    else None,
+                    "content": message.content[:240]
+                    if message.message_type != "call"
+                    else "",
                     "message_type": message.message_type,
                     "attachment_name": filename,
                     "expires_at": message.expires_at,

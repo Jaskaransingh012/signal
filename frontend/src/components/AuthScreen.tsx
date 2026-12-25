@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, MessageCircle, ShieldCheck } from "lucide-react";
 import { api, type LoginResult } from "@/lib/api";
-import { signDemoDeviceChallenge } from "@/lib/crypto/demoDevice";
 import { useAuthStore } from "@/store/useAuthStore";
 
 type Step =
@@ -215,12 +214,6 @@ export function AuthScreen() {
             setToken(result.demo_pin_challenge);
             change("demo-pin");
             return;
-          }
-          if ("requires_device_proof" in result) {
-            const signature = await signDemoDeviceChallenge(result);
-            return finish(
-              await api.verifyDemoDevice(result.device_challenge, signature),
-            );
           }
           return finish(result);
         }
@@ -515,8 +508,7 @@ export function AuthScreen() {
           </button>
         )}
         <p className="text-center text-xs leading-5 text-slate-500">
-          New messages sent with browser encryption are protected on your
-          device. Stories are shared with the audience you select.
+          Demo messages are stored on the server.
         </p>
       </form>
     </main>

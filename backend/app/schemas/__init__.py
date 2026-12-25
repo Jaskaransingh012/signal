@@ -10,8 +10,6 @@ from pydantic import (
     model_validator,
 )
 
-from app.schemas.encryption import EncryptionEnvelope, Signature, validate_ciphertext
-
 
 class Credentials(BaseModel):
     username: str = Field(pattern=r"^[a-z0-9_]{3,32}$")
@@ -77,26 +75,23 @@ class MemberRoleUpdate(BaseModel):
 
 class MessageSend(BaseModel):
     conversation_id: str
-    content: str = Field(min_length=1, max_length=24576)
-    is_encrypted: bool = False
-    encryption_metadata: EncryptionEnvelope | None = None
+    content: str = Field(min_length=1, max_length=4000)
     client_temp_id: str | None = Field(default=None, min_length=1, max_length=100)
     reply_to_message_id: str | None = Field(default=None, min_length=1, max_length=36)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_old_envelope(cls, data):
+        if isinstance(data, dict) and (
+            data.get("is_encrypted") or data.get("encryption_metadata")
+        ):
+            raise ValueError("Reload the app before sending")
+        return data
 
     @field_validator("content", "conversation_id", mode="before")
     @classmethod
     def strip_text(cls, value: str) -> str:
         return value.strip() if isinstance(value, str) else value
-
-    @model_validator(mode="after")
-    def check_encryption(self):
-        if self.is_encrypted != (self.encryption_metadata is not None):
-            raise ValueError("Invalid encryption metadata")
-        if self.is_encrypted:
-            validate_ciphertext(self.content)
-        elif len(self.content) > 4000:
-            raise ValueError("Message is too long")
-        return self
 
 
 class ReactionUpdate(BaseModel):
@@ -163,13 +158,6 @@ class DemoOTP(DemoPhone):
     display_name: Name | None = None
     use_pin: bool | None = None
     code: str = Field(pattern=r"^[0-9]{6}$")
-
-
-class DemoDeviceProof(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    challenge: str = Field(max_length=2048)
-    signature: Signature
 
 
 class DemoPINProof(BaseModel):

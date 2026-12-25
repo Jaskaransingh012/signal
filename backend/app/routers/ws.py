@@ -36,7 +36,6 @@ from app.models import (
 from app.schemas import MessageSend
 from app.services.chat import member_or_403, message_dict
 from app.services.group_call_manager import GroupCallError
-from app.services.message_encryption import validated_envelope
 from app.services.message_state import (
     expired,
     stamp_message,
@@ -89,10 +88,7 @@ def event_fields(event):
 
 
 async def handle_chat(db, user_id, client_id, kind, event, size):
-    limit = (
-        65536 if kind == "message:send" and event.get("is_encrypted") is True else 32768
-    )
-    if size > limit or kind not in CHAT_ACTIONS:
+    if size > 32768 or kind not in CHAT_ACTIONS:
         raise ValueError("Invalid event")
     chat_id = event.get("conversation_id")
     if not isinstance(chat_id, str) or len(chat_id) != 36:
@@ -107,8 +103,6 @@ async def handle_chat(db, user_id, client_id, kind, event, size):
     )
     if kind == "message:send":
         body = MessageSend.model_validate(event)
-        if PRODUCTION and not body.is_encrypted:
-            raise HTTPException(400, "New messages must be encrypted")
         validate_reply(db, chat_id, body.reply_to_message_id)
         if "\x00" in body.content or "\x00" in (body.client_temp_id or ""):
             raise ValueError
@@ -136,10 +130,6 @@ async def handle_chat(db, user_id, client_id, kind, event, size):
             conversation_id=chat_id,
             sender_id=user_id,
             content=body.content,
-            is_encrypted=body.is_encrypted,
-            encryption_metadata=validated_envelope(
-                db, user_id, peer_ids, body.encryption_metadata
-            ),
             client_temp_id=body.client_temp_id,
             reply_to_message_id=body.reply_to_message_id,
             is_reply=body.reply_to_message_id is not None,
@@ -393,7 +383,7 @@ async def websocket_endpoint(socket: WebSocket):
         await socket.accept(subprotocol=subprotocol)
         pending = asyncio.create_task(socket.receive())
         while True:
-            done, _ = await asyncio.wait({pending}, timeout=0.08)
+            done, _ = await asyncio.wait({pending}, timeout=0.5)
             if done:
                 frame = pending.result()
                 if frame["type"] == "websocket.disconnect":

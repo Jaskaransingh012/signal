@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   GripHorizontal,
-  LockKeyhole,
   Maximize2,
   Mic,
   MicOff,
@@ -215,9 +214,6 @@ export function ActiveCallOverlay({
               </h2>
               <p className="text-xs tabular-nums text-zinc-300">{status}</p>
             </div>
-            <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1.5 text-xs">
-              <LockKeyhole size={13} /> WebRTC encrypted
-            </span>
             <button
               type="button"
               title={
@@ -274,7 +270,7 @@ export function ActiveCallOverlay({
       >
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs text-zinc-200">
-            <LockKeyhole size={13} /> WebRTC encrypted audio
+            Voice call
           </span>
           <button
             type="button"

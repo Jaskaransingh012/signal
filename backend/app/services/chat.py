@@ -113,10 +113,6 @@ def message_dict(
         "conversation_id": msg.conversation_id,
         "sender_id": msg.sender_id,
         "content": msg.content,
-        "is_encrypted": msg.is_encrypted,
-        "encryption_metadata": json.loads(msg.encryption_metadata)
-        if msg.encryption_metadata
-        else None,
         "story_reply_preview": json.loads(msg.story_reply_preview)
         if msg.story_reply_preview
         else None,

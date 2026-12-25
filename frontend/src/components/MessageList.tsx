@@ -20,7 +20,6 @@ const label = (date: string) => {
     ? "Yesterday"
     : d.toLocaleDateString();
 };
-import { presentMessage } from "@/lib/crypto/messagePresentation";
 
 export function MessageList({
   chat,
@@ -74,9 +73,7 @@ export function MessageList({
     setLoading(true);
     try {
       const raw = await api.messages(chat.id, first.id);
-      const page = await Promise.all(
-        raw.map((message) => presentMessage(message, user.id)),
-      );
+      const page = raw;
       const state = useChatStore.getState();
       if (state.activeId === chat.id) state.setMessages(chat.id, page);
       setComplete(page.length < 200);

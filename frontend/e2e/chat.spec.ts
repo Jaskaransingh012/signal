@@ -50,13 +50,7 @@ async function demoLogin(page: Page, identifier: string) {
     david: "+15550104",
     elena: "+15550105",
   };
-  const enrollment = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/api/keys/bundle") &&
-      response.request().method() === "PUT",
-  );
   await enterDeliveredCode(page, fixtures[identifier] ?? identifier);
-  expect((await enrollment).ok()).toBe(true);
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
   await expect(
     page.getByText("Live updates disconnected. Reconnecting…"),
@@ -203,42 +197,12 @@ test("two users exchange messages and logout survives reload", async ({
   await other.getByRole("button", { name: /Alice Chen/ }).click();
   await expect(other.locator("section").getByText("hello bob")).toBeVisible();
   expect(sent).toHaveLength(1);
-  expect(sent[0]).not.toContain("hello bob");
-  expect(JSON.parse(sent[0])).toMatchObject({
-    is_encrypted: true,
-    encryption_metadata: { version: 1 },
-  });
+  expect(JSON.parse(sent[0])).toMatchObject({ content: "hello bob" });
   await other.getByLabel("Message", { exact: true }).fill("hello alice");
   await other.getByTitle("Send message").click();
   await expect(page.getByText("hello alice").first()).toBeVisible();
-  const openSafety = async (tab: Page) => {
-    await tab.getByTitle("Chat info").click();
-    await tab.getByRole("button", { name: "View safety number" }).click();
-    const modal = tab.getByRole("dialog", { name: "Safety number" });
-    await expect(modal.getByText(/^\d{5}$/)).toHaveCount(12);
-    return modal;
-  };
-  const [aliceSafety, bobSafety] = await Promise.all([
-    openSafety(page),
-    openSafety(other),
-  ]);
-  expect(await aliceSafety.getByText(/^\d{5}$/).allTextContents()).toEqual(
-    await bobSafety.getByText(/^\d{5}$/).allTextContents(),
-  );
-  const marker = aliceSafety.getByRole("checkbox", {
-    name: "Mark as verified",
-  });
-  await marker.click();
-  await expect(marker).toBeChecked();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByText("hello alice").first()).toBeVisible();
-  const verifiedSafety = await openSafety(page);
-  await expect(
-    verifiedSafety.getByRole("checkbox", { name: "Mark as verified" }),
-  ).toBeChecked();
-  await verifiedSafety
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
   await page.getByTitle("Settings").click();
   await page.getByText("Log out", { exact: true }).click();
   await expect(page.getByText("Welcome to Signal")).toBeVisible();
@@ -1042,7 +1006,7 @@ voiceTest(
         .getByLabel(`${name} camera`, { exact: true })
         .evaluate(
           (video: HTMLVideoElement) =>
-            video.videoWidth > 0 && video.currentTime > 0,
+            video instanceof HTMLVideoElement && video.videoWidth > 0 && video.currentTime > 0,
         );
     try {
       await trackCallMedia(page);
@@ -1208,17 +1172,22 @@ voiceTest(
 );
 
 voiceTest(
-  "production HTTP transport delivers encrypted chat, voice and video across backend workers",
+  "split WebSocket transport delivers chat, voice and video across backend workers",
   async ({ page, browser }) => {
     test.setTimeout(90_000);
     const bob = await browser.newPage();
     try {
       // Auth and history still hit the first process. Bob's realtime traffic
       // reaches a second uvicorn process, using only the common SQLite file.
-      await bob.route("**/api/realtime/connections/**", async (route) => {
-        const url = new URL(route.request().url());
-        url.port = "8238";
-        await route.fulfill({ response: await route.fetch({ url: url.href }) });
+      await bob.addInitScript(() => {
+        const NativeWebSocket = window.WebSocket;
+        window.WebSocket = class extends NativeWebSocket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            const destination = new URL(url);
+            if (destination.pathname === "/ws") destination.port = "8238";
+            super(destination, protocols);
+          }
+        };
       });
       await trackCallMedia(page);
       await trackCallMedia(bob);
@@ -1227,21 +1196,13 @@ voiceTest(
       const all = [page, bob];
       await page.getByRole("button", { name: /^Bob Rivera/ }).click();
       await bob.getByRole("button", { name: /^Alice Chen/ }).click();
-      const message = "Encrypted HTTP delivery across workers";
-      const posted = page.waitForRequest((request) => {
-        if (request.method() !== "POST" || !request.url().endsWith("/events"))
-          return false;
-        return request.postDataJSON()?.type === "message:send";
-      });
+      const message = "WebSocket delivery across workers";
       const composer = page.getByRole("textbox", {
         name: "Message",
         exact: true,
       });
       await composer.fill(message);
       await composer.press("Enter");
-      const request = await posted;
-      expect(request.postDataJSON().is_encrypted).toBe(true);
-      expect(request.postData()).not.toContain(message);
       await expect(
         bob.locator("[data-message-id]").getByText(message),
       ).toBeVisible();
@@ -1318,7 +1279,7 @@ voiceTest(
                       (videos) =>
                         videos.filter(
                           (video) =>
-                            video.videoWidth > 0 && video.currentTime > 0,
+                            video instanceof HTMLVideoElement && video.videoWidth > 0 && video.currentTime > 0,
                         ).length,
                     ),
                 { timeout: 15000 },

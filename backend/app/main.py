@@ -2,7 +2,6 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 from tempfile import TemporaryFile
-from time import perf_counter
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -34,13 +33,12 @@ from app.routers import (
     calls,
     contacts,
     conversations,
-    keys,
     messages,
     stories,
     ws,
 )
-from app.services.expiration_worker import expiration_worker
 from app.routers.ws import MAX_FRAME_SIZE
+from app.services.expiration_worker import expiration_worker
 from app.services.storage_service import get_s3_storage
 
 
@@ -60,7 +58,6 @@ async def lifespan(_: FastAPI):
     if not storage_ready():
         raise RuntimeError("UPLOAD_DIR must exist and be writable")
     worker = asyncio.create_task(expiration_worker())
-    logger.info("Application ready", extra={"event_name": "startup"})
     try:
         yield
     finally:
@@ -176,7 +173,6 @@ for router in (
     contacts.router,
     conversations.router,
     messages.router,
-    keys.router,
     stories.router,
     ws.router,
 ):
@@ -224,7 +220,6 @@ def health():
 async def security_headers(request: Request, call_next):
     request_id = uuid4().hex
     token = request_id_context.set(request_id)
-    start = perf_counter()
     try:
         try:
             response = await call_next(request)
@@ -241,14 +236,6 @@ async def security_headers(request: Request, call_next):
                 response.headers["Access-Control-Allow-Origin"] = origin
                 response.headers["Access-Control-Expose-Headers"] = "X-Request-ID"
                 response.headers["Vary"] = "Origin"
-        logger.info(
-            "HTTP request",
-            extra={
-                "event_name": "http_request",
-                "status_code": response.status_code,
-                "duration_ms": round((perf_counter() - start) * 1000),
-            },
-        )
     finally:
         request_id_context.reset(token)
     response.headers.setdefault("Cache-Control", "no-store")

@@ -2,16 +2,6 @@
 import { useEffect, useState } from "react";
 import { MessageCircle } from "lucide-react";
 import { api, hydrate } from "@/lib/api";
-import {
-  encryptAttachment,
-  encryptMessage,
-  ensureKeys,
-} from "@/lib/crypto/e2ee";
-import {
-  clearDecryptedMessages,
-  presentConversation,
-  presentMessage,
-} from "@/lib/crypto/messagePresentation";
 import { useAuthStore, storageKey, savedSession } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
 import { useVoiceCall } from "@/hooks/useVoiceCall";
@@ -31,7 +21,6 @@ import { CreatePINScreen } from "@/components/CreatePINScreen";
 import { AuthScreen } from "@/components/AuthScreen";
 import { NavRail, type NavTab } from "@/components/NavRail";
 import { StoriesPanel } from "@/components/stories/StoriesPanel";
-import { changedContact } from "@/lib/crypto/e2ee";
 import { ConversationList } from "@/components/ConversationList";
 import { ChatHeader } from "@/components/ChatHeader";
 import { MessageList } from "@/components/MessageList";
@@ -56,7 +45,6 @@ export default function Home() {
   const [loading, setLoading] = useState(true),
     [tab, setTab] = useState<NavTab>("chats"),
     [storiesUnread, setStoriesUnread] = useState(false),
-    [changedPeer, setChangedPeer] = useState<string | null>(null),
     [modal, setModal] = useState<"add" | "group" | "settings" | null>(null),
     [info, setInfo] = useState(false),
     [search, setSearch] = useState(false),
@@ -83,12 +71,10 @@ export default function Home() {
     localStorage.removeItem("signal-user-id");
     const clear = () => {
       setUser(null);
-      clearDecryptedMessages();
       useChatStore.setState(useChatStore.getInitialState());
       setModal(null);
       setTab("chats");
       setStoriesUnread(false);
-      setChangedPeer(null);
       setInfo(false);
       setSearch(false);
       setSearchText("");
@@ -117,23 +103,13 @@ export default function Home() {
   }, [setUser]);
   useEffect(() => {
     if (!user) return;
-    const prepare = () => ensureKeys(user.id).catch(() => {});
-    void prepare();
-    const update = setInterval(() => void prepare(), 60000);
-    return () => clearInterval(update);
-  }, [user?.id]);
-  useEffect(() => {
-    if (!user) return;
     let disposed = false;
     const { conversations, groupChanges } = useChatStore.getState();
     const previousIds = new Set(conversations.map((chat) => chat.id));
     const groupsBeforeRequest = useCallStore.getState().activeGroupCalls;
     api
       .conversations()
-      .then(async (raw) => {
-        const cs = await Promise.all(
-          raw.map((chat) => presentConversation(chat, user.id)),
-        );
+      .then((cs) => {
         if (disposed) return;
         state.setConversations(cs, groupChanges, previousIds);
         const callState = useCallStore.getState();
@@ -163,11 +139,7 @@ export default function Home() {
       .messages(activeId)
       .then(async (list) => {
         if (disposed) return;
-        const ready = await Promise.all(
-          list.map((message) => presentMessage(message, user.id)),
-        );
-        if (disposed) return;
-        state.setMessages(activeId, ready);
+        state.setMessages(activeId, list);
         await api.read(activeId);
         if (!disposed)
           useChatStore.setState((s) => ({
@@ -183,26 +155,6 @@ export default function Home() {
       disposed = true;
     };
   }, [activeId, user?.id, connection]);
-  useEffect(() => {
-    if (!user || !active) return;
-    let disposed = false;
-    const find = async () => {
-      const ids = active.members
-        .filter((member) => member.id !== user.id)
-        .map((member) => member.id);
-      const changes = await Promise.all(
-        ids.map((id) => changedContact(user.id, id)),
-      );
-      if (!disposed) setChangedPeer(ids.find((_, i) => changes[i]) ?? null);
-    };
-    const refresh = () => void find().catch(() => {});
-    refresh();
-    window.addEventListener("signal-key-change", refresh);
-    return () => {
-      disposed = true;
-      window.removeEventListener("signal-key-change", refresh);
-    };
-  }, [user?.id, activeId, active?.members]);
   const activeGroupId = active?.type === "group" ? active.id : undefined;
   useEffect(() => {
     if (!activeGroupId || !user || connection !== "connected") return;
@@ -241,26 +193,9 @@ export default function Home() {
   };
   const openChat = (chat: Conversation) => {
     if (!user) return;
-    const opening = chat.last_message?.is_encrypted
-      ? { ...chat, last_message: null }
-      : chat;
-    state.updateConversation(opening);
+    state.updateConversation(chat);
     select(chat.id);
     setTab("chats");
-    if (opening === chat) return;
-    void presentConversation(chat, user.id)
-      .then((ready) => {
-        if (
-          useAuthStore.getState().user?.id === user.id &&
-          useChatStore.getState().conversations.find((item) => item.id === chat.id) ===
-            opening
-        )
-          state.updateConversation(ready);
-      })
-      .catch(() => {
-        if (useAuthStore.getState().user?.id === user.id)
-          state.setToast("Could not load the conversation preview.");
-      });
   };
   useKeyboardShortcuts(!!user && !loading, {
     search: () => {
@@ -349,29 +284,18 @@ export default function Home() {
     };
     state.addMessage(optimistic);
     try {
-      const encrypted = await encryptAttachment(file, waveform);
-      const envelope = await encryptMessage(
-        user.id,
-        active.id,
-        active.members.map((member) => member.id),
-        {
-          text: caption,
-          attachment: encrypted.secret,
-        },
-      );
       if (useAuthStore.getState().user?.id !== user.id) return false;
       const result = await api.upload(
         active.id,
-        encrypted.file,
+        file,
         type,
-        envelope.content,
+        caption,
         id,
         duration,
-        undefined,
+        waveform,
         reply?.id,
-        envelope.encryption_metadata,
       );
-      state.addMessage(await presentMessage(result, user.id));
+      state.addMessage(result);
       if (useChatStore.getState().replyingToMessage === reply)
         state.setReply(null);
       return true;
@@ -399,24 +323,12 @@ export default function Home() {
       status: "sending",
       reply_to: reply,
     };
-    let encrypted;
-    try {
-      encrypted = await encryptMessage(
-        user.id,
-        active.id,
-        active.members.map((member) => member.id),
-        { text: content },
-      );
-    } catch (error) {
-      state.setToast((error as Error).message);
-      return false;
-    }
     if (useAuthStore.getState().user?.id !== user.id) return false;
     if (
       !sendEvent({
         type: "message:send",
         conversation_id: active.id,
-        ...encrypted,
+        content,
         client_temp_id: temp,
         reply_to_message_id: reply?.id,
         attachments: [],
@@ -561,20 +473,6 @@ export default function Home() {
           )}
           {active ? (
             <>
-              {changedPeer &&
-                active.members.some((member) => member.id === changedPeer) && (
-                  <button
-                    className="bg-amber-50 px-3 py-2 text-left text-sm text-amber-900"
-                    onClick={() => setInfo(true)}
-                  >
-                    Your safety number with{" "}
-                    {
-                      active.members.find((member) => member.id === changedPeer)
-                        ?.display_name
-                    }{" "}
-                    has changed. Tap to verify.
-                  </button>
-                )}
               <ChatHeader
                 chat={active}
                 user={user}

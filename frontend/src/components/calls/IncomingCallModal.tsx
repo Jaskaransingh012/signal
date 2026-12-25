@@ -1,6 +1,6 @@
 "use client";
 
-import { LockKeyhole, Phone, PhoneOff, Video } from "lucide-react";
+import { Phone, PhoneOff, Video } from "lucide-react";
 import type { User } from "@/types";
 import type { CallType } from "@/types/calls";
 import { Avatar } from "@/components/Avatar";
@@ -39,9 +39,6 @@ export function IncomingCallModal({
             : video
               ? "Signal Video Call"
               : "Signal Voice Call"}
-        </p>
-        <p className="mt-1 flex items-center gap-1 text-xs text-zinc-300">
-          <LockKeyhole size={12} /> WebRTC encrypted
         </p>
         {video && !joining && (
           <button

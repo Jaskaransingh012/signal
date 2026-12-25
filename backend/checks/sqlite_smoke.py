@@ -1,7 +1,5 @@
 """Exercise fresh SQLite startup via HTTPS test clients."""
 
-from base64 import b64encode
-from secrets import token_bytes
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -13,19 +11,6 @@ from app.main import app
 from app.models import User
 from app.services.otp_delivery import get_otp_delivery
 from tests.otp_fixture import InMemoryTestOTPProvider
-
-
-def fixture_bytes(length, prefix=b""):
-    return b64encode(prefix + token_bytes(length - len(prefix))).decode()
-
-
-def fixture_bundle():
-    return {
-        "identity_public_key": fixture_bytes(65, b"\x04"),
-        "signing_public_key": fixture_bytes(65, b"\x04"),
-        "signed_pre_key": fixture_bytes(65, b"\x04"),
-        "signed_pre_key_signature": fixture_bytes(64),
-    }
 
 
 def main():
@@ -90,32 +75,7 @@ def main():
             ).json()["id"]
             == chat["id"]
         )
-        bundles = {alice: fixture_bundle(), bob: fixture_bundle()}
-        for account, headers in users:
-            assert (
-                client.put(
-                    "/api/keys/bundle", headers=headers, json=bundles[account]
-                ).status_code
-                == 200
-            )
-        ciphertext = fixture_bytes(32)
-        envelope = {
-            "version": 1,
-            "sender_identity_key": bundles[alice]["identity_public_key"],
-            "sender_signing_key": bundles[alice]["signing_public_key"],
-            "sender_ephemeral_key": fixture_bytes(65, b"\x04"),
-            "sender_signature": fixture_bytes(64),
-            "message_nonce": fixture_bytes(16),
-            "iv": fixture_bytes(12),
-            "wrapped_keys": {
-                account: {
-                    "identity_key": bundle["identity_public_key"],
-                    "wrapped_key": fixture_bytes(48),
-                    "iv": fixture_bytes(12),
-                }
-                for account, bundle in bundles.items()
-            },
-        }
+        message = "Hello from the demo"
         path = f"/api/conversations/{chat['id']}"
         ticket = client.post("/api/auth/ws-ticket", headers=a).json()["ticket"]
         with client.websocket_connect(
@@ -126,18 +86,14 @@ def main():
                 {
                     "type": "message:send",
                     "conversation_id": chat["id"],
-                    "content": ciphertext,
-                    "is_encrypted": True,
-                    "encryption_metadata": envelope,
+                    "content": message,
                     "client_temp_id": uuid4().hex,
                 }
             )
-            assert ws.receive_json()["message"]["content"] == ciphertext
+            assert ws.receive_json()["message"]["content"] == message
             assert client.post(path + "/read", headers=b).json()["updated"] == 1
             assert ws.receive_json()["status"] == "read"
-        assert (
-            client.get(path + "/messages", headers=b).json()[0]["content"] == ciphertext
-        )
+        assert client.get(path + "/messages", headers=b).json()[0]["content"] == message
         assert client.post("/api/auth/logout", headers=a).status_code == 200
         assert client.get("/api/auth/me", headers=a).status_code == 401
 

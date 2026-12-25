@@ -11,11 +11,6 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { encryptMessage } from "@/lib/crypto/e2ee";
-import {
-  presentConversation,
-  presentMessage,
-} from "@/lib/crypto/messagePresentation";
 import { useAuthenticatedMedia } from "@/hooks/useAuthenticatedMedia";
 import {
   storiesApi,
@@ -175,19 +170,10 @@ export function StoryViewerModal({
     setError("");
     try {
       const chat = await api.direct(group.author.id);
-      const envelope = await encryptMessage(
-        user.id,
-        chat.id,
-        [group.author.id],
-        {
-          text: text.trim(),
-          storySnippet: (story.text_content ?? "").slice(0, 120),
-        },
-      );
-      const message = await storiesApi.reply(story.id, chat.id, envelope);
+      const message = await storiesApi.reply(story.id, chat.id, text);
       const state = useChatStore.getState();
-      state.updateConversation(await presentConversation(chat, user.id));
-      state.addMessage(await presentMessage(message, user.id));
+      state.updateConversation(chat);
+      state.addMessage(message);
       state.setToast("Private reply sent.");
       setReply("");
     } catch (failure) {

@@ -1,5 +1,4 @@
 import { request } from "@/lib/api";
-import type { Envelope } from "@/lib/crypto/e2ee";
 import type { Message, User } from "@/types";
 
 export const storyBackgrounds = {
@@ -74,16 +73,12 @@ export const storiesApi = {
   reply: (
     id: string,
     chat: string,
-    reply: {
-      content: string;
-      is_encrypted: true;
-      encryption_metadata: Envelope;
-    },
+    content: string,
   ) =>
     request<Message>(path(id) + "/reply", {
       method: "POST",
       body: JSON.stringify({
-        ...reply,
+        content,
         conversation_id: chat,
         client_temp_id: crypto.randomUUID(),
       }),

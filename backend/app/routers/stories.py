@@ -30,7 +30,6 @@ from app.models import (
 from app.schemas import MessageSend
 from app.services.chat import get_or_create_direct, message_dict, user_dict
 from app.services.media_service import save, target
-from app.services.message_encryption import validated_envelope
 from app.services.message_state import stamp_message
 from app.services.storage_service import S3AttachmentResponse, get_s3_storage
 from app.services.stories import (
@@ -346,8 +345,8 @@ async def reply(
         raise HTTPException(400, "You cannot reply to your own story")
     peer_ids = [user.id, story.author_id]
     chat = get_or_create_direct(db, *peer_ids)
-    if body.is_encrypted and body.conversation_id != chat.id:
-        raise HTTPException(409, "The encrypted reply is for a different chat")
+    if body.conversation_id and body.conversation_id != chat.id:
+        raise HTTPException(409, "The reply is for a different chat")
     if body.client_temp_id:
         previous = db.scalar(
             select(Message).where(
@@ -365,17 +364,12 @@ async def reply(
         "story_type": story.story_type,
         "author_name": db.get(User, story.author_id).display_name,
     }
-    if not body.is_encrypted:
-        preview["snippet"] = (story.text_content or "")[:120]
+    preview["snippet"] = (story.text_content or "")[:120]
     msg = Message(
         conversation_id=chat.id,
         sender_id=user.id,
         content=body.content,
         client_temp_id=body.client_temp_id,
-        is_encrypted=body.is_encrypted,
-        encryption_metadata=validated_envelope(
-            db, user.id, peer_ids, body.encryption_metadata
-        ),
         story_reply_preview=json.dumps(preview),
     )
     stamp_message(msg, chat.disappearing_timer_seconds)

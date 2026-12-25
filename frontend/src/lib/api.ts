@@ -1,4 +1,3 @@
-import type { Envelope } from "@/lib/crypto/e2ee";
 import type { ActiveGroupCall, CallHistoryItem } from "@/types/calls";
 import type {
   Conversation,
@@ -23,12 +22,6 @@ export type LoginResult =
   | Tokens
   | { requires_pin: true; pin_challenge_token: string }
   | { requires_profile: true; profile_token: string };
-
-export type DemoDeviceChallenge = {
-  requires_device_proof: true;
-  device_challenge: string;
-  user_id: string;
-};
 
 export type DemoPINChallenge = {
   requires_demo_pin: true;
@@ -173,38 +166,6 @@ export async function mediaBlob(path: string): Promise<Blob> {
   return new Blob([buf], { type: mimeType });
 }
 export const api = {
-  openRealtime: (id: string, signal: AbortSignal) =>
-    request<{ cursor: number }>(`/api/realtime/connections/${id}`, {
-      method: "POST",
-      signal,
-    }),
-  closeRealtime: (id: string) => {
-    const { access } = auth();
-    if (access)
-      void send(
-        `/api/realtime/connections/${id}`,
-        {
-          method: "DELETE",
-          keepalive: true,
-        },
-        access,
-      ).catch(() => {});
-  },
-  pollRealtime: (id: string, cursor: number, signal: AbortSignal) =>
-    request<{
-      events: Record<string, unknown>[];
-      cursor: number;
-      more: boolean;
-    }>(`/api/realtime/connections/${id}?cursor=${cursor}`, { signal }),
-  sendRealtime: (
-    id: string,
-    event: Record<string, unknown>,
-    signal: AbortSignal,
-  ) =>
-    request<{ ok: boolean }>(`/api/realtime/connections/${id}/events`, {
-      ...post(event),
-      signal,
-    }),
   iceServers: () =>
     request<{ iceServers: RTCIceServer[] }>("/api/calls/ice-servers", {
       signal: AbortSignal.timeout(4000),
@@ -224,13 +185,11 @@ export const api = {
     duration_ms?: number,
     waveform?: number[],
     replyTo?: string | null,
-    envelope?: Envelope,
   ) => {
     const form = new FormData();
     form.set("file", file);
     form.set("attachment_type", attachment_type);
     form.set("content", content);
-    if (envelope) form.set("encryption_metadata", JSON.stringify(envelope));
     form.set("client_temp_id", client_temp_id);
     if (duration_ms !== undefined) form.set("duration_ms", String(duration_ms));
     if (waveform) form.set("waveform", JSON.stringify(waveform));
@@ -249,15 +208,13 @@ export const api = {
       },
     ),
   demoOtp: (phone_number: string, code: string) =>
-    publicRequest<LoginResult | DemoDeviceChallenge | DemoPINChallenge>(
+    publicRequest<LoginResult | DemoPINChallenge>(
       "demo-otp",
       {
         phone_number,
         code,
       },
     ),
-  verifyDemoDevice: (challenge: string, signature: string) =>
-    publicRequest<LoginResult>("demo-device", { challenge, signature }),
   verifyDemoPIN: (challenge: string, pin: string) =>
     publicRequest<LoginResult>("demo-pin", { challenge, pin }),
   otp: (identifier: string, mode?: "login" | "register") =>

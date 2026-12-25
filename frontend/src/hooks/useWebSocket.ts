@@ -1,13 +1,7 @@
 "use client";
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { expireCachedMessages } from "@/hooks/useMessageExpiration";
-import { api, ApiError } from "@/lib/api";
-import { refreshContact } from "@/lib/crypto/e2ee";
-import {
-  forgetDecryptedMessages,
-  presentConversation,
-  presentMessage,
-} from "@/lib/crypto/messagePresentation";
+import { api } from "@/lib/api";
 import { socketUrl } from "@/lib/env";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
@@ -73,7 +67,6 @@ export function useWebSocket(
       retry = 0,
       timer: ReturnType<typeof setTimeout> | undefined;
     const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    const controller = new AbortController();
     const fail = () => {
       useChatStore.getState().setConnection("reconnecting");
     };
@@ -144,14 +137,6 @@ export function useWebSocket(
         );
         return;
       }
-      if (
-        payload.type === "keys:updated" &&
-        typeof payload.user_id === "string" &&
-        payload.user_id !== user.id
-      ) {
-        void refreshContact(user.id, payload.user_id).catch(() => {});
-        return;
-      }
       const data = payload as unknown as ChatEvent;
       const state = useChatStore.getState();
       if (data.type === "error") {
@@ -177,7 +162,6 @@ export function useWebSocket(
       if (data.type === "messages:expired") {
         const id = data.conversation_id;
         expireCachedMessages(id, data.message_ids);
-        forgetDecryptedMessages(data.message_ids);
         const before = useChatStore
           .getState()
           .conversations.find((chat) => chat.id === id);
@@ -238,7 +222,7 @@ export function useWebSocket(
         return;
       }
       if (data.type === "message:new") {
-        const msg = await presentMessage(data.message, user.id);
+        const msg = data.message;
         if (disposed) return;
         if (state.groupChanges[msg.conversation_id]?.removed) return;
         state.addMessage(msg);
@@ -248,10 +232,7 @@ export function useWebSocket(
           );
           api
             .conversations()
-            .then(async (cs) => {
-              const ready = await Promise.all(
-                cs.map((chat) => presentConversation(chat, user.id)),
-              );
+            .then((ready) => {
               if (!disposed)
                 state.setConversations(ready, state.groupChanges, previousIds);
             })
@@ -316,94 +297,7 @@ export function useWebSocket(
         });
     };
 
-    const http =
-      process.env.NEXT_PUBLIC_REALTIME_TRANSPORT === "http" ||
-      (process.env.NODE_ENV === "production" &&
-        process.env.NEXT_PUBLIC_REALTIME_TRANSPORT !== "websocket");
     let ws: WebSocket | undefined;
-    let closeLease: (() => void) | undefined;
-    if (http) {
-      let id = crypto.randomUUID();
-      let cursor: number | null = null;
-      let outgoing = Promise.resolve();
-      closeLease = () => {
-        if (cursor !== null) api.closeRealtime(id);
-      };
-      window.addEventListener("pagehide", closeLease);
-      const requestSignal = () =>
-        AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-      const reconnectExpired = (error: unknown) => {
-        if (!(error instanceof ApiError) || error.status !== 409) return false;
-        sendRef.current = null;
-        cursor = null;
-        id = crypto.randomUUID();
-        disconnectCall();
-        return true;
-      };
-      const sync = async () => {
-        if (disposed) return;
-        try {
-          if (cursor === null) {
-            cursor = (await api.openRealtime(id, requestSignal())).cursor;
-          }
-          const batch = await api.pollRealtime(id, cursor, requestSignal());
-          if (disposed) return;
-          if (sendRef.current === null) {
-            sendRef.current = (event) => {
-              const connectionId = id;
-              outgoing = outgoing
-                .then(async () => {
-                  if (disposed || connectionId !== id) return;
-                  await api.sendRealtime(connectionId, event, requestSignal());
-                })
-                .catch((error: unknown) => {
-                  if (disposed) return;
-                  if (connectionId === id) reconnectExpired(error);
-                  const text =
-                    error instanceof Error
-                      ? error.message
-                      : "Could not send chat update.";
-                  if (
-                    typeof event.type === "string" &&
-                    (event.type.startsWith("call:") ||
-                      event.type.startsWith("group_call:"))
-                  ) {
-                    queueIncoming({
-                      type: event.type.startsWith("group_call:")
-                        ? "group_call:error"
-                        : "call:error",
-                      action: event.type,
-                      call_id: event.call_id,
-                      request_id: event.request_id,
-                      conversation_id: event.conversation_id,
-                      code: "UNAVAILABLE",
-                      message: text,
-                    });
-                  } else {
-                    // The request may have committed before its response was lost.
-                    // Let the normal acknowledgment timeout reconcile optimistic sends.
-                    useChatStore.getState().setToast(text);
-                  }
-                });
-            };
-          }
-          cursor = batch.cursor;
-          for (const event of batch.events) queueIncoming(event);
-          connected();
-          timer = setTimeout(
-            sync,
-            batch.more ? 0 : document.hidden ? 2500 : 800,
-          );
-        } catch (error) {
-          if (disposed) return;
-          reconnectExpired(error);
-          sendRef.current = null;
-          fail();
-          later(sync);
-        }
-      };
-      void sync();
-    } else {
       const connect = async () => {
         if (disposed) return;
         try {
@@ -446,14 +340,8 @@ export function useWebSocket(
         }
       };
       void connect();
-    }
     return () => {
       disposed = true;
-      controller.abort();
-      if (closeLease) {
-        window.removeEventListener("pagehide", closeLease);
-        closeLease();
-      }
       clearTimeout(timer);
       typingTimers.forEach((t) => clearTimeout(t));
       sendRef.current = null;

@@ -1,39 +1,16 @@
 import asyncio
 import io
-import os
-from base64 import b64encode
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.core.database import SessionLocal
-from app.models import Contact, Message, OneTimePreKey, Story, StoryView, now
+from app.models import Contact, Message, Story, StoryView, now
 from app.routers import stories
 from app.services import expiration_worker
 
 from .conftest import auth, ws_url
-
-
-def b64(value):
-    return b64encode(value).decode()
-
-
-def point():
-    # The directory validates the wire format; browsers validate curve points and signatures.
-    return b64(b"\x04" + os.urandom(64))
-
-
-def bundle(keys=0):
-    return {
-        "identity_public_key": point(),
-        "signing_public_key": point(),
-        "signed_pre_key": point(),
-        "signed_pre_key_signature": b64(os.urandom(64)),
-        "one_time_pre_keys": [
-            {"key_id": str(i), "public_key": point()} for i in range(keys)
-        ],
-    }
 
 
 def event(socket, name):
@@ -61,103 +38,26 @@ def connect_author(client, headers, users):
                 db.add(Contact(owner_id=owner, contact_user_id=user))
 
 
-def test_key_claim_rotation_and_encrypted_relay(client: TestClient):
+def test_websocket_message_is_stored_and_relayed(client: TestClient):
     alice, bob = auth(client, "alice"), auth(client, "bob")
-    aid, bid = user_id(client, alice), user_id(client, bob)
     chat = client.post(
-        "/api/conversations/direct", headers=alice, json={"user_id": bid}
+        "/api/conversations/direct",
+        headers=alice,
+        json={"user_id": user_id(client, bob)},
     ).json()["id"]
-    a, b = bundle(5), bundle(5)
-    assert client.put("/api/keys/bundle", headers=alice, json=a).status_code == 200
-    assert client.put("/api/keys/bundle", headers=bob, json=b).status_code == 200
-    results = [
-        client.get(f"/api/keys/bundle/{aid}", headers=bob).json() for _ in range(2)
-    ]
-    assert results[0]["identity_public_key"] == a["identity_public_key"]
-    assert results[0]["one_time_pre_key"] != results[1]["one_time_pre_key"]
-    assert client.get("/api/keys/prekey-count", headers=alice).json() == {"count": 3}
-    batch = client.post(
-        "/api/keys/bundles/batch", headers=alice, json={"user_ids": [aid, bid]}
-    ).json()
-    assert batch[aid]["one_time_pre_key"] is None
-    assert batch[bid]["one_time_pre_key"]
-    with SessionLocal() as db:
-        assert (
-            db.scalar(
-                select(func.count())
-                .select_from(OneTimePreKey)
-                .where(OneTimePreKey.user_id == aid, OneTimePreKey.consumed.is_(True))
-            )
-            == 2
-        )
-    assert (
-        client.put(
-            "/api/keys/bundle",
-            headers=alice,
-            json={**a, "private_key": "must be rejected"},
-        ).status_code
-        == 422
-    )
-
-    cipher = b64(os.urandom(96))
-    metadata = {
-        "version": 1,
-        "sender_identity_key": a["identity_public_key"],
-        "sender_signing_key": a["signing_public_key"],
-        "sender_ephemeral_key": point(),
-        "sender_signature": b64(os.urandom(64)),
-        "message_nonce": b64(os.urandom(16)),
-        "iv": b64(os.urandom(12)),
-        "wrapped_keys": {
-            user: {
-                "wrapped_key": b64(os.urandom(48)),
-                "iv": b64(os.urandom(12)),
-                "identity_key": material["identity_public_key"],
-                "opk_id": None,
-            }
-            for user, material in ((aid, a), (bid, b))
-        },
-    }
-    with client.websocket_connect(ws_url(client, bob)) as bob_socket:
-        with client.websocket_connect(ws_url(client, alice)) as alice_socket:
-            alice_socket.send_json(
+    with client.websocket_connect(ws_url(client, bob)) as receiving:
+        with client.websocket_connect(ws_url(client, alice)) as sending:
+            sending.send_json(
                 {
                     "type": "message:send",
                     "conversation_id": chat,
-                    "content": "never-store-this",
+                    "content": "Demo chat",
                 }
             )
-            assert "Encrypted" in event(alice_socket, "error")["message"]
-            alice_socket.send_json(
-                {
-                    "type": "message:send",
-                    "conversation_id": chat,
-                    "content": cipher,
-                    "is_encrypted": True,
-                    "encryption_metadata": metadata,
-                }
-            )
-            received = event(bob_socket, "message:new")["message"]
-            assert (
-                received["content"] == cipher
-                and received["encryption_metadata"] == metadata
-            )
+            message = event(receiving, "message:new")["message"]
+            assert message["content"] == "Demo chat"
             with SessionLocal() as db:
-                stored = db.get(Message, received["id"])
-                assert stored.is_encrypted and stored.content == cipher
-                assert not db.scalar(
-                    select(Message.id).where(Message.content == "never-store-this")
-                )
-        replacement = bundle()
-        assert (
-            client.put("/api/keys/bundle", headers=alice, json=replacement).status_code
-            == 200
-        )
-        notice = event(bob_socket, "keys:updated")
-        assert (
-            notice["user_id"] == aid
-            and notice["identity_public_key"] == replacement["identity_public_key"]
-        )
+                assert db.get(Message, message["id"]).content == "Demo chat"
 
 
 class Body(io.BytesIO):

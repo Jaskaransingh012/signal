@@ -1,6 +1,5 @@
 """Auth contract and lifecycle checks against the isolated fixture database."""
 
-from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
@@ -9,8 +8,6 @@ from threading import Barrier
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, utils
 from sqlalchemy import select, update
 from starlette.websockets import WebSocketDisconnect
 
@@ -100,112 +97,23 @@ def test_demo_otp_creates_fresh_profiles_without_verified_identities(
     assert returning.json()["requires_pin_setup"]
 
 
-def test_demo_device_sign_in_reopens_expired_account(client, monkeypatch):
+def test_demo_without_pin_cannot_sign_in_to_existing_account(client, monkeypatch):
     monkeypatch.setattr(
         auth_router, "settings", replace(auth_router.settings, otp_provider="demo")
     )
     number = "+12025550129"
-    submitted = {"phone_number": number, "code": "123456"}
+    request = {"phone_number": number}
     path = ROOT + "demo-otp"
-    opts = {"phone_number": number}
-    assert client.post(path + "/request", json=opts).status_code == 200
+    assert client.post(path + "/request", json=request).status_code == 200
     created = client.post(
-        path, json={**submitted, "display_name": "Returning Demo"}
-    ).json()
-    account = created["user"]["id"]
-    key = ec.generate_private_key(ec.SECP256R1())
-
-    def encode(value):
-        return b64encode(value).decode("ascii")
-
-    def public(k):
-        return encode(
-            k.public_key().public_bytes(
-                serialization.Encoding.X962,
-                serialization.PublicFormat.UncompressedPoint,
-            )
-        )
-
-    def signature(k, payload):
-        first, second = utils.decode_dss_signature(
-            k.sign(payload, ec.ECDSA(hashes.SHA256()))
-        )
-        return encode(first.to_bytes(32, "big") + second.to_bytes(32, "big"))
-
-    assert (
-        client.post(
-            ROOT + "pin", headers=bearer(created), json={"pin": "428679"}
-        ).status_code
-        == 200
+        path, json={**request, "code": "123456", "display_name": "Returning Demo"}
     )
-    identity = ec.generate_private_key(ec.SECP256R1())
-    prekey = ec.generate_private_key(ec.SECP256R1())
-    response = client.put(
-        "/api/keys/bundle",
-        headers=bearer(created),
-        json={
-            "identity_public_key": public(identity),
-            "signing_public_key": public(key),
-            "signed_pre_key": public(prekey),
-            "signed_pre_key_signature": signature(key, b"fixture prekey"),
-        },
-    )
-    assert response.status_code == 200, response.text
-    with SessionLocal.begin() as db:
-        db.execute(
-            update(RefreshSession)
-            .where(RefreshSession.user_id == account)
-            .values(expires_at=now() - timedelta(seconds=1))
-        )
-
-    assert me(client, created).status_code == 401
-    assert rotate(client, created).status_code == 401
-    assert client.post(path + "/request", json=opts).json() == {
-        "requires_profile": False,
-        "pin_available": True,
-    }
-    entered = client.post(path, json={**submitted, "use_pin": False})
-    assert entered.status_code == 200
-    challenge = entered.json()
-    assert challenge["user_id"] == account
-    assert challenge["requires_device_proof"] is True
-    assert "access_token" not in challenge
-    token = challenge["device_challenge"]
-    payload = ("signal-clone-demo-device-v1\0" + token).encode("ascii")
-    other_key = ec.generate_private_key(ec.SECP256R1())
-    device_path = ROOT + "demo-device"
-    assert (
-        client.post(
-            device_path,
-            json={"challenge": token, "signature": signature(other_key, payload)},
-        ).status_code
-        == 401
-    )
-    proof = {"challenge": token, "signature": signature(key, payload)}
-    valid = client.post(device_path, json=proof)
-    assert valid.status_code == 200, valid.text
-    pin = valid.json()
-    assert pin["requires_pin"] is True and "access_token" not in pin
-    resumed = client.post(
-        ROOT + "verify-pin",
-        json={"pin_challenge_token": pin["pin_challenge_token"], "pin": "428679"},
-    )
-    assert resumed.status_code == 200
-    assert resumed.json()["user"]["id"] == account
-    assert resumed.json()["user"]["demo_phone_number"] == number
-    assert client.post(device_path, json=proof).status_code == 400
-    with SessionLocal() as db:
-        assert (
-            len(
-                db.scalars(
-                    select(User.id).where(User.demo_phone_number == number)
-                ).all()
-            )
-            == 1
-        )
+    assert created.status_code == 201
+    assert created.json()["requires_pin_setup"]
+    assert client.post(path + "/request", json=request).status_code == 409
 
 
-def test_demo_pin_opens_same_account_without_the_browser_key(client, monkeypatch):
+def test_demo_pin_opens_same_account(client, monkeypatch):
     monkeypatch.setattr(
         auth_router, "settings", replace(auth_router.settings, otp_provider="demo")
     )
